@@ -53,27 +53,30 @@ impl Overlay<'_> {
         let min_y = (pane_rect.min.y + in_t).min(pane_rect.max.y - 120.0).max(pane_rect.min.y);
         let max_y = (pane_rect.max.y - in_b).max(min_y + 120.0).min(pane_rect.max.y);
         let safe_rect = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
+        let proj = self.camera.projector(self.viewport);
         let radius_points = |i: usize, at: &Projected| {
-            renderer::node_radius_px(self.scene.radii[i], at.depth, self.viewport, self.pixel_ratio, self.node_scale) / ppp
+            renderer::node_radius_px_with_focal(
+                self.scene.radii[i],
+                at.depth,
+                proj.focal,
+                self.pixel_ratio,
+                self.node_scale,
+            ) / ppp
         };
-
-        let on_screen: Vec<(usize, Projected)> = self
-            .graph
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, node)| Some((i, self.camera.project(node.position, self.viewport)?)))
-            .filter(|(_, at)| {
-                let [x, y] = at.screen;
-                (0.0..self.viewport[0]).contains(&x) && (0.0..self.viewport[1]).contains(&y)
-            })
-            .collect();
+        let on_viewport = |at: &Projected| {
+            let [x, y] = at.screen;
+            (0.0..self.viewport[0]).contains(&x) && (0.0..self.viewport[1]).contains(&y)
+        };
+        let project_visible = |idx: usize| -> Option<Projected> {
+            let at = proj.project(self.graph.nodes.get(idx)?.position)?;
+            on_viewport(&at).then_some(at)
+        };
 
         let painter = ui.painter();
 
-        // Precision astronomical targeting reticle around the selected node with smooth lock-on.
+        // Precision astronomical targeting reticle around the selected node (O(1) direct projection).
         if let Some(sel) = self.selected
-            && let Some(at) = on_screen.iter().find(|(j, _)| *j == sel).map(|(_, at)| *at)
+            && let Some(at) = project_visible(sel)
         {
             let lock_t = if self.performance_mode {
                 1.0
@@ -86,10 +89,10 @@ impl Overlay<'_> {
                 )
             };
             let center = to_points(at.screen);
-            let base_r = renderer::node_radius_px(
+            let base_r = renderer::node_radius_px_with_focal(
                 self.scene.radii[sel] * 1.45,
                 at.depth,
-                self.viewport,
+                proj.focal,
                 self.pixel_ratio,
                 self.node_scale,
             ) / ppp;
@@ -117,16 +120,17 @@ impl Overlay<'_> {
                 egui::emath::easing::cubic_out,
             )
         };
+        let hovered_proj = self.hovered.and_then(project_visible);
         if let Some(hov) = self.hovered
             && self.selected != Some(hov)
             && hover_t > 0.01
-            && let Some(at) = on_screen.iter().find(|(j, _)| *j == hov).map(|(_, at)| *at)
+            && let Some(at) = hovered_proj
         {
             let center = to_points(at.screen);
-            let r = renderer::node_radius_px(
+            let r = renderer::node_radius_px_with_focal(
                 self.scene.radii[hov] * 1.45,
                 at.depth,
-                self.viewport,
+                proj.focal,
                 self.pixel_ratio,
                 self.node_scale,
             ) / ppp
@@ -140,7 +144,27 @@ impl Overlay<'_> {
             );
         }
 
-        let in_safe_count = on_screen.iter().filter(|(_, at)| safe_rect.contains(to_points(at.screen))).count();
+        // Count nodes in `safe_rect` with an early exit once we exceed `MAX_LABELS + 45` (enough
+        // for full cluster-label fade): when zoomed out on 7,000+ nodes this projects ~110 nodes
+        // instead of 7,697 and avoids allocating a full-graph Vec every frame!
+        const COUNT_CAP: usize = MAX_LABELS + 46;
+        let mut in_safe_count = 0usize;
+        let mut safe_nodes: Vec<(usize, Projected)> = Vec::new();
+        for (i, node) in self.graph.nodes.iter().enumerate() {
+            let Some(at) = proj.project(node.position) else { continue };
+            if !on_viewport(&at) {
+                continue;
+            }
+            if safe_rect.contains(to_points(at.screen)) {
+                in_safe_count += 1;
+                if self.labels && in_safe_count <= MAX_LABELS {
+                    safe_nodes.push((i, at));
+                }
+                if in_safe_count >= COUNT_CAP {
+                    break;
+                }
+            }
+        }
         let everything = self.labels && in_safe_count <= MAX_LABELS;
         let mut placed: Vec<Rect> = Vec::new();
 
@@ -164,7 +188,7 @@ impl Overlay<'_> {
                 if self.active_cluster.is_some_and(|c| c != cluster.id) {
                     continue;
                 }
-                let Some(at) = self.camera.project(cluster.centroid, self.viewport) else { continue };
+                let Some(at) = proj.project(cluster.centroid) else { continue };
                 let center = to_points(at.screen);
                 if !safe_rect.shrink(12.0).contains(center) {
                     continue;
@@ -251,14 +275,32 @@ impl Overlay<'_> {
             in_search && in_cluster && in_time
         };
         let emphasized = |i: usize| self.selected == Some(i) || self.search.is_some_and(|m| m.get(i).copied().unwrap_or(false));
-        let mut candidates: Vec<(usize, Projected)> = on_screen
-            .iter()
-            .copied()
-            .filter(|&(i, _)| {
-                Some(i) != self.hovered
-                    && (emphasized(i) || (everything && (!has_filter || matches_filter(i))))
-            })
-            .collect();
+        let mut candidates: Vec<(usize, Projected)> = Vec::new();
+        if everything {
+            for &(i, at) in &safe_nodes {
+                if Some(i) != self.hovered && (emphasized(i) || !has_filter || matches_filter(i)) {
+                    candidates.push((i, at));
+                }
+            }
+        } else {
+            if let Some(sel) = self.selected
+                && Some(sel) != self.hovered
+                && let Some(at) = project_visible(sel)
+            {
+                candidates.push((sel, at));
+            }
+            if let Some(search) = self.search {
+                for (i, &matched) in search.iter().enumerate() {
+                    if matched
+                        && Some(i) != self.hovered
+                        && Some(i) != self.selected
+                        && let Some(at) = project_visible(i)
+                    {
+                        candidates.push((i, at));
+                    }
+                }
+            }
+        }
         candidates.sort_by(|a, b| emphasized(b.0).cmp(&emphasized(a.0)).then(a.1.depth.total_cmp(&b.1.depth)));
 
         for (i, at) in candidates {
@@ -307,7 +349,7 @@ impl Overlay<'_> {
         };
         if let Some(i) = self.hovered
             && tip_t > 0.01
-            && let Some(at) = on_screen.iter().find(|(j, _)| *j == i).map(|(_, at)| *at)
+            && let Some(at) = hovered_proj
         {
             let node = &self.graph.nodes[i];
             let node_pos = to_points(at.screen);

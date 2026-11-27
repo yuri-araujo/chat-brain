@@ -111,7 +111,7 @@ impl Graph {
             .collect();
         let id_index: HashMap<String, usize> =
             nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
-        let edges: Vec<GraphEdge> = sqlite::graph_edges(conn)?
+        let mut edges: Vec<GraphEdge> = sqlite::graph_edges(conn)?
             .into_iter()
             .filter_map(|(source, target, similarity)| {
                 let a = *id_index.get(&source)? as u32;
@@ -119,8 +119,10 @@ impl Graph {
                 Some(GraphEdge { a, b, similarity })
             })
             .collect();
-        let mut sorted_similarities: Vec<f32> = edges.iter().map(|e| e.similarity).collect();
-        sorted_similarities.sort_unstable_by(f32::total_cmp);
+        // Sort descending by similarity once at load so any threshold cutoff is an O(log E)
+        // contiguous prefix slice (`&edges[..visible_edge_count(threshold)]`) with zero allocations.
+        edges.sort_unstable_by(|x, y| y.similarity.total_cmp(&x.similarity));
+        let sorted_similarities: Vec<f32> = edges.iter().rev().map(|e| e.similarity).collect();
 
         let mut adjacency: Vec<Vec<(usize, f32)>> = vec![Vec::new(); nodes.len()];
         for e in &edges {
@@ -159,6 +161,11 @@ impl Graph {
 
     pub fn max_similarity(&self) -> f32 {
         self.sorted_similarities.last().copied().unwrap_or(1.0)
+    }
+
+    /// Number of leading edges in `self.edges` (sorted descending) with `similarity >= threshold`, in O(log E).
+    pub fn visible_edge_count(&self, threshold: f32) -> usize {
+        self.edges.partition_point(|e| e.similarity >= threshold)
     }
 
     pub fn positions(&self) -> Vec<[f32; 3]> {

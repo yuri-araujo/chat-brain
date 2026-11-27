@@ -25,13 +25,19 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(window: Arc<Window>) -> Result<Self> {
+    /// Creates the wgpu device and surface. Standalone explorer windows prefer a discrete GPU
+    /// (`high_performance = true`) for fluid large-graph rendering; wallpapers stay `LowPower`.
+    pub fn new(window: Arc<Window>, high_performance: bool) -> Result<Self> {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window).context("creating surface")?;
+        let power_preference = if high_performance {
+            wgpu::PowerPreference::HighPerformance
+        } else {
+            wgpu::PowerPreference::LowPower
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            // A wallpaper should stay on the integrated GPU when there is one.
-            power_preference: wgpu::PowerPreference::LowPower,
+            power_preference,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
         }))
@@ -307,12 +313,28 @@ impl Pipelines {
         let premul = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         use wgpu::CompareFunction::{Less, LessEqual};
         let node_stride = size_of::<NodeInstance>();
-        let core = pipeline("node cores", "vs_node", "fs_core", node_stride, &node_attributes, true, Less, premul);
-        let ghost = pipeline("dim nodes", "vs_node", "fs_core", node_stride, &node_attributes, false, Less, premul);
-        let halo_dark =
-            pipeline("node halos dark", "vs_node", "fs_halo", node_stride, &node_attributes, false, LessEqual, ADDITIVE_BLEND);
-        let halo_light =
-            pipeline("node halos light", "vs_node", "fs_halo", node_stride, &node_attributes, false, LessEqual, premul);
+        let core = pipeline("node cores", "vs_node_core", "fs_core", node_stride, &node_attributes, true, Less, premul);
+        let ghost = pipeline("dim nodes", "vs_node_core", "fs_core", node_stride, &node_attributes, false, Less, premul);
+        let halo_dark = pipeline(
+            "node halos dark",
+            "vs_node_halo",
+            "fs_halo",
+            node_stride,
+            &node_attributes,
+            false,
+            LessEqual,
+            ADDITIVE_BLEND,
+        );
+        let halo_light = pipeline(
+            "node halos light",
+            "vs_node_halo",
+            "fs_halo",
+            node_stride,
+            &node_attributes,
+            false,
+            LessEqual,
+            premul,
+        );
         let edge = pipeline("edges", "vs_edge", "fs_edge", size_of::<EdgeInstance>(), &edge_attributes, false, Less, premul);
 
         Self { bg, core, ghost, halo_dark, halo_light, edge }
@@ -352,7 +374,10 @@ pub struct GraphRenderer {
     nodes: Instances,
     /// Leading lit nodes in `nodes`.
     solid: u32,
-    edges: Instances,
+    /// Static/filtered background edges; untouched during hover/selection so huge graphs never re-upload MBs.
+    base_edges: Instances,
+    /// Tiny set of edges radiating from the currently focused node (typically 0..30).
+    focus_edges: Instances,
 }
 
 impl GraphRenderer {
@@ -411,7 +436,8 @@ impl GraphRenderer {
             bind_group,
             nodes: Instances::new(device, "node instances"),
             solid: 0,
-            edges: Instances::new(device, "edge instances"),
+            base_edges: Instances::new(device, "base edge instances"),
+            focus_edges: Instances::new(device, "focus edge instances"),
         }
     }
 
@@ -456,18 +482,23 @@ impl GraphRenderer {
         self.shader_watch.next_check
     }
 
-    /// Uploads the scene: `nodes` hold the lit ones first, `solid` of them.
-    pub fn set_scene(
+    /// Uploads the base edge buffer (only when links, colors, or static filters change).
+    pub fn set_base_edges(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, edges: &[EdgeInstance]) {
+        self.base_edges.upload(device, queue, "base edge instances", edges);
+    }
+
+    /// Uploads the interactive scene layers: `nodes` (leading `solid` lit) and the tiny `focus_edges` overlay.
+    pub fn set_interactive(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         nodes: &[NodeInstance],
         solid: u32,
-        edges: &[EdgeInstance],
+        focus_edges: &[EdgeInstance],
     ) {
         self.nodes.upload(device, queue, "node instances", nodes);
         self.solid = solid.min(self.nodes.count);
-        self.edges.upload(device, queue, "edge instances", edges);
+        self.focus_edges.upload(device, queue, "focus edge instances", focus_edges);
     }
 
     /// Uploads one camera per view; views past [`MAX_VIEWS`] are dropped.
@@ -489,7 +520,8 @@ impl GraphRenderer {
         let nodes = (&self.nodes.buffer, 0..self.solid, self.solid..self.nodes.count);
         let steps = [
             (&self.pipelines.core, nodes.0, nodes.1.clone()),
-            (&self.pipelines.edge, &self.edges.buffer, 0..self.edges.count),
+            (&self.pipelines.edge, &self.base_edges.buffer, 0..self.base_edges.count),
+            (&self.pipelines.edge, &self.focus_edges.buffer, 0..self.focus_edges.count),
             (&self.pipelines.ghost, nodes.0, nodes.2),
             (halo, nodes.0, nodes.1),
         ];

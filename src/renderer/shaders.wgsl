@@ -287,13 +287,13 @@ struct NodeOut {
     @location(4) fog: f32,
 };
 
-@vertex
-fn vs_node(
-    @builtin(vertex_index) vertex: u32,
-    @location(0) position: vec3<f32>,
-    @location(1) radius: f32,
-    @location(2) color: vec4<f32>,
-    @location(3) emphasis: f32,
+fn build_node_out(
+    vertex: u32,
+    position: vec3<f32>,
+    radius: f32,
+    color: vec4<f32>,
+    emphasis: f32,
+    is_halo: bool,
 ) -> NodeOut {
     var out: NodeOut;
     let clip = globals.view_proj * vec4<f32>(position, 1.0);
@@ -301,23 +301,46 @@ fn vs_node(
         out.clip = CULLED;
         return out;
     }
+    let ndc = clip.xy / clip.w;
+    if abs(ndc.x) > 1.25 || abs(ndc.y) > 1.25 {
+        out.clip = CULLED;
+        return out;
+    }
     let radius_px = clamp(radius * globals.screen.w / clip.w, globals.params.x, globals.params.y);
     let is_focus_node = emphasis > 0.75;
     let is_neighbor_node = emphasis > 0.35 && emphasis <= 0.75;
+    let is_focus_dimmed = emphasis < -0.5;
     let wave_front = globals.focus_anim.x;
     let dim_blend = globals.focus_anim.z;
     // Neighbor nodes subtly swell & brighten right as the traveling connection highlight reaches them!
     let arrival = smoothstep(0.60, 0.98, wave_front);
     let node_boost = select(1.0, 1.0 + 0.16 * arrival, is_neighbor_node);
     let eff_radius = radius_px * node_boost;
-    let halo_scale = select(HALO, HALO * 1.45, is_focus_node);
-    let offset = quad_corner(vertex) * (eff_radius * halo_scale + 2.0);
+
+    var quad_scale: f32;
+    if is_halo {
+        // Keep full cinematic halo on hubs, focus, and nearby nodes; tighten quads on tiny distant
+        // stars so large graphs (7k+ nodes) cut additive fragment overdraw by ~3x with zero popping.
+        let base_halo = select(
+            mix(1.8, HALO, clamp((eff_radius - 2.2) / 4.5, 0.0, 1.0)),
+            HALO,
+            emphasis > 0.15,
+        );
+        quad_scale = select(base_halo, HALO * 1.45, is_focus_node);
+    } else {
+        // Tight core bounding quad (covers all 8 SDF shapes including Pulsar's 1.48x tips + AA)
+        // cuts core fragment invocations by ~4x vs the full halo quad.
+        quad_scale = 1.58;
+    }
+
+    let offset = quad_corner(vertex) * (eff_radius * quad_scale + 2.0);
     out.clip = nudge(clip, offset);
     out.offset = offset;
     out.fog = fog_factor(clip.w);
-    // Smoothly interpolate dimmed background nodes during focus connect/disconnect transitions.
+    // Only focus-dimmed nodes (`emphasis < -0.5`) animate with `dim_blend`; static-filter-dimmed
+    // nodes (Topic / Search / Timeline) keep their dimmed alpha stably even when unhovering.
     var alpha = color.a;
-    if color.a < 0.5 {
+    if is_focus_dimmed {
         alpha = mix(1.0, color.a, dim_blend);
     }
     var rgb = fogged(color.rgb, clip.w);
@@ -329,8 +352,30 @@ fn vs_node(
     }
     out.color = vec4<f32>(rgb, alpha);
     out.radius = eff_radius;
-    out.emphasis = emphasis;
+    out.emphasis = max(emphasis, 0.0);
     return out;
+}
+
+@vertex
+fn vs_node_core(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) radius: f32,
+    @location(2) color: vec4<f32>,
+    @location(3) emphasis: f32,
+) -> NodeOut {
+    return build_node_out(vertex, position, radius, color, emphasis, false);
+}
+
+@vertex
+fn vs_node_halo(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) radius: f32,
+    @location(2) color: vec4<f32>,
+    @location(3) emphasis: f32,
+) -> NodeOut {
+    return build_node_out(vertex, position, radius, color, emphasis, true);
 }
 
 @fragment
@@ -536,7 +581,12 @@ fn fs_halo(in: NodeOut) -> @location(0) vec4<f32> {
     let is_light = globals.amber_light.w > 0.5;
     let style = globals.atmosphere.w;
     let d = length(in.offset);
-    let halo_scale = select(HALO, HALO * 1.45, in.emphasis > 0.5);
+    let base_halo = select(
+        mix(1.8, HALO, clamp((in.radius - 2.2) / 4.5, 0.0, 1.0)),
+        HALO,
+        in.emphasis > 0.15,
+    );
+    let halo_scale = select(base_halo, HALO * 1.45, in.emphasis > 0.5);
     let depth_fade = 1.0 - 0.58 * in.fog;
 
     if style >= 0.5 && style < 1.5 {
@@ -712,6 +762,11 @@ fn vs_edge(
     @location(5) pulse_seed: f32,
 ) -> EdgeOut {
     var out: EdgeOut;
+    let focused_edge = pulse_seed >= 10.0;
+    if !focused_edge && max(color_a.a, color_b.a) < 0.008 {
+        out.clip = CULLED;
+        return out;
+    }
     var clip_a = globals.view_proj * vec4<f32>(a, 1.0);
     var clip_b = globals.view_proj * vec4<f32>(b, 1.0);
     let near_w = 1e-3;
@@ -735,10 +790,21 @@ fn vs_edge(
         col_b = mix(col_b, col_a, t);
         along_b = 1.0 - t;
     }
+    let ndc_a = clip_a.xy / clip_a.w;
+    let ndc_b = clip_b.xy / clip_b.w;
+    // Fast viewport frustum rejection skips rasterizing off-screen filaments on huge graphs.
+    if max(ndc_a.x, ndc_b.x) < -1.06
+        || min(ndc_a.x, ndc_b.x) > 1.06
+        || max(ndc_a.y, ndc_b.y) < -1.06
+        || min(ndc_a.y, ndc_b.y) > 1.06
+    {
+        out.clip = CULLED;
+        return out;
+    }
     let to_screen = vec2<f32>(0.5, -0.5) * globals.screen.xy;
-    let direction = (clip_b.xy / clip_b.w - clip_a.xy / clip_a.w) * to_screen;
+    let direction = (ndc_b - ndc_a) * to_screen;
     let dir_len = length(direction);
-    if dir_len < 1e-3 {
+    if dir_len < select(1.0, 1e-3, focused_edge) {
         out.clip = CULLED;
         return out;
     }
@@ -796,10 +862,10 @@ fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
             rgb = mix(rgb, crest_col, clamp(crest * 0.82, 0.0, 0.88));
             alpha = min(alpha + crest * coverage * select(0.55, 0.65, is_light), 1.0);
         }
-    } else if in.color.a < 0.12 {
-        // Smoothly dim non-focused background filaments in sync with the focus transition.
-        let normal_a = min(in.color.a * 2.6, 0.28);
-        alpha = mix(normal_a, in.color.a, dim_blend) * coverage * taper;
+    } else if in.pulse_seed < 1.5 {
+        // Normal/matching base filaments smoothly dim in sync with focus hover/selection
+        // directly on the GPU — zero CPU edge rebuilds or GPU buffer re-uploads!
+        alpha = alpha * mix(1.0, 0.22, dim_blend);
     }
 
     let pulse_global = globals.teal_pulse.w;

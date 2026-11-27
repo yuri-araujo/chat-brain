@@ -125,8 +125,10 @@ pub enum Command {
 /// What the interface changed this frame.
 #[derive(Default)]
 pub struct Response {
-    /// Node instances must be rebuilt: links, colors, sizes or highlights changed.
+    /// Node/focus instances must be rebuilt (sizes, focus, selection, or filters).
     pub scene_changed: bool,
+    /// Base edge buffer must also be rebuilt (link_share, brightness, colors, theme, or static filters).
+    pub base_edges_changed: bool,
     /// Theme preset changed and egui visuals must update.
     pub theme_changed: bool,
     /// Typography preset changed and egui fonts must reload.
@@ -142,6 +144,7 @@ impl Response {
     /// egui may run the interface more than once per frame; keep every pass's effects.
     pub fn merge(&mut self, other: Response) {
         self.scene_changed |= other.scene_changed;
+        self.base_edges_changed |= other.base_edges_changed;
         self.theme_changed |= other.theme_changed;
         self.font_changed |= other.font_changed;
         self.perf_changed |= other.perf_changed;
@@ -333,8 +336,9 @@ impl Explorer {
         let area = input.area;
         let palette = input.palette;
         let (graph, conn) = (input.graph, input.conn);
-        let scene_inputs = |s: &Settings| (s.link_share, s.node_scale, s.link_brightness, s.color_mode, s.theme);
-        let before = scene_inputs(input.settings);
+        let base_edge_inputs = |s: &Settings| (s.link_share.to_bits(), s.link_brightness.to_bits(), s.color_mode, s.theme);
+        let before_edges = base_edge_inputs(input.settings);
+        let before_node_scale = input.settings.node_scale.to_bits();
         let before_theme = input.settings.theme;
         let before_font = input.settings.font;
         let before_perf = input.settings.performance_mode;
@@ -418,6 +422,7 @@ impl Explorer {
                             self.update_matches(graph, conn);
                         }
                         response.scene_changed = true;
+                        response.base_edges_changed = true;
                     }
 
                     if !self.search.trim().is_empty() {
@@ -465,6 +470,7 @@ impl Explorer {
                             {
                                 self.active_cluster = None;
                                 response.scene_changed = true;
+                                response.base_edges_changed = true;
                             }
                             if self.time_preset != TimePreset::All {
                                 let label = match self.time_preset {
@@ -486,6 +492,7 @@ impl Explorer {
                                     self.timeline_playing = false;
                                     self.timeline_progress = 1.0;
                                     response.scene_changed = true;
+                                    response.base_edges_changed = true;
                                 }
                             }
                         });
@@ -530,7 +537,11 @@ impl Explorer {
             self.top_studio_bar(&ctx, &mut input, &mut response);
         }
 
-        if before != scene_inputs(input.settings) {
+        if before_edges != base_edge_inputs(input.settings) {
+            response.base_edges_changed = true;
+            response.scene_changed = true;
+        }
+        if before_node_scale != input.settings.node_scale.to_bits() {
             response.scene_changed = true;
         }
         if before_theme != input.settings.theme {
@@ -770,12 +781,18 @@ impl Explorer {
     fn map_tab(&mut self, ui: &mut egui::Ui, input: &mut Input, response: &mut Response) {
         let palette = input.palette;
 
-        // Clean full-width studio slider with right-aligned live stats on the same header line.
+        // Logarithmic studio slider (0.1%..=100%) gives fine control at low link densities on
+        // massive graphs (e.g. 200..5,000 edges out of 200,000) while still reaching 100%.
         let threshold = input.graph.threshold_for(1.0 - input.settings.link_share);
-        let mut percent = input.settings.link_share * 100.0;
-        let readout = format!("{} · ≥{threshold:.2}", input.visible_edges);
-        if full_width_slider(ui, "LINKS", &readout, true, palette, &mut percent, 1.0..=100.0, false, false).changed() {
-            input.settings.link_share = percent / 100.0;
+        let mut percent = (input.settings.link_share * 100.0).clamp(0.1, 100.0);
+        let live_edges = if self.time_preset == TimePreset::All {
+            input.graph.visible_edge_count(threshold)
+        } else {
+            input.visible_edges
+        };
+        let readout = format!("{live_edges} · ≥{threshold:.2}");
+        if full_width_slider(ui, "LINKS", &readout, true, palette, &mut percent, 0.1..=100.0, true, false).changed() {
+            input.settings.link_share = (percent / 100.0).clamp(0.001, 1.0);
         }
 
         let date_fmt = input.settings.date_format;
@@ -852,6 +869,7 @@ impl Explorer {
                     self.timeline_progress = 1.0;
                 }
                 response.scene_changed = true;
+                response.base_edges_changed = true;
             }
 
             ui.add_space(4.0);
@@ -871,6 +889,7 @@ impl Explorer {
                         self.time_preset = TimePreset::Replay;
                         self.timeline_playing = true;
                         response.scene_changed = true;
+                        response.base_edges_changed = true;
                     }
                 }
                 let slider = studio_slider(ui, "timeline-replay", &mut progress, 0.01..=1.0, false, false, true, palette);
@@ -879,6 +898,7 @@ impl Explorer {
                     self.time_preset = if progress >= 0.999 { TimePreset::All } else { TimePreset::Replay };
                     self.timeline_playing = false;
                     response.scene_changed = true;
+                    response.base_edges_changed = true;
                 }
             });
         }
@@ -922,6 +942,7 @@ impl Explorer {
                 {
                     self.active_cluster = None;
                     response.scene_changed = true;
+                    response.base_edges_changed = true;
                 }
             });
         });
@@ -950,6 +971,7 @@ impl Explorer {
                             response.command = Some(Command::FocusCluster(cluster.id));
                         }
                         response.scene_changed = true;
+                        response.base_edges_changed = true;
                     }
                 }
             });
@@ -1088,6 +1110,7 @@ impl Explorer {
                                 response.command = Some(Command::FocusCluster(*cid));
                             }
                             response.scene_changed = true;
+                            response.base_edges_changed = true;
                         }
                     }
                 });
@@ -1747,7 +1770,7 @@ fn studio_slider(
     };
 
     if enabled {
-        if (resp.clicked() || resp.dragged())
+        if (resp.is_pointer_button_down_on() || resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()
         {
             let next = from_norm((pos.x - track_l) / track_w);
@@ -2483,7 +2506,11 @@ impl Explorer {
                             response.command = Some(Command::Relayout);
                         }
                         if bordered_action_btn(ui, "Reset defaults", None, palette).clicked() {
-                            *settings = Settings { yaw: settings.yaw, pitch: settings.pitch, ..Settings::default() };
+                            *settings = Settings {
+                                yaw: settings.yaw,
+                                pitch: settings.pitch,
+                                ..Settings::default_for_edges(input.graph.edges.len())
+                            };
                         }
                         if input.wallpaper_shortcut.is_some()
                             && bordered_action_btn(ui, "Quit", Some(palette.amber), palette).clicked()

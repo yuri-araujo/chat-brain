@@ -86,6 +86,36 @@ pub struct Camera {
     pub shift_px: f32,
 }
 
+/// Precomputed camera projection state so projecting thousands of nodes computes trig once
+/// instead of 3× per node.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraProjector {
+    eye: Vec3,
+    back: Vec3,
+    right: Vec3,
+    up: Vec3,
+    pub focal: f32,
+    cx: f32,
+    cy: f32,
+    min_depth: f32,
+}
+
+impl CameraProjector {
+    #[inline]
+    pub fn project(&self, p: [f32; 3]) -> Option<Projected> {
+        let d = Vec3::from(p) - self.eye;
+        let depth = -d.dot(self.back);
+        if depth < self.min_depth {
+            return None;
+        }
+        let inv_depth = self.focal / depth;
+        Some(Projected {
+            screen: [self.cx + d.dot(self.right) * inv_depth, self.cy - d.dot(self.up) * inv_depth],
+            depth,
+        })
+    }
+}
+
 impl Camera {
     /// Frames the whole layout in the part of `viewport` not covered by `insets`
     /// (left and right pixels). The bound is a sphere, so any orientation fits.
@@ -120,26 +150,32 @@ impl Camera {
         Vec3::from(self.target) + self.back() * self.distance
     }
 
+    /// Precomputes the orthonormal basis, eye position, and focal length once for batch projection.
+    pub fn projector(&self, viewport: [f32; 2]) -> CameraProjector {
+        let back = self.back();
+        let right = Vec3::Y.cross(back).normalize();
+        let up = back.cross(right);
+        let eye = Vec3::from(self.target) + back * self.distance;
+        CameraProjector {
+            eye,
+            back,
+            right,
+            up,
+            focal: focal_px(viewport),
+            cx: viewport[0] * 0.5 + self.shift_px,
+            cy: viewport[1] * 0.5,
+            min_depth: self.distance * 1e-3,
+        }
+    }
+
     /// World units per screen pixel at the target's depth.
     pub fn world_per_px(&self, viewport: [f32; 2]) -> f32 {
         self.distance / focal_px(viewport)
     }
 
+    #[cfg(test)]
     pub fn project(&self, p: [f32; 3], viewport: [f32; 2]) -> Option<Projected> {
-        let (right, up) = self.basis();
-        let d = Vec3::from(p) - self.eye();
-        let depth = -d.dot(self.back());
-        if depth < self.distance * 1e-3 {
-            return None;
-        }
-        let focal = focal_px(viewport);
-        Some(Projected {
-            screen: [
-                viewport[0] / 2.0 + self.shift_px + d.dot(right) * focal / depth,
-                viewport[1] / 2.0 - d.dot(up) * focal / depth,
-            ],
-            depth,
-        })
+        self.projector(viewport).project(p)
     }
 
     /// The point on the plane through the target, facing the camera, under `screen`.
@@ -283,9 +319,11 @@ pub fn wrap_angle(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
 }
 
-/// On-screen node radius in physical pixels; mirrors the clamp in `vs_node`.
-pub fn node_radius_px(radius: f32, depth: f32, viewport: [f32; 2], pixel_ratio: f32, node_scale: f32) -> f32 {
-    (radius * focal_px(viewport) / depth).clamp(MIN_NODE_PX * pixel_ratio, MAX_NODE_PX * pixel_ratio * node_scale.max(1.0))
+/// On-screen node radius in physical pixels using a precomputed `focal` from [`CameraProjector`];
+/// mirrors the clamp in `vs_node_core`.
+#[inline]
+pub fn node_radius_px_with_focal(radius: f32, depth: f32, focal: f32, pixel_ratio: f32, node_scale: f32) -> f32 {
+    (radius * focal / depth).clamp(MIN_NODE_PX * pixel_ratio, MAX_NODE_PX * pixel_ratio * node_scale.max(1.0))
 }
 
 /// What to emphasize or filter; everything else dims while any filter/focus is active.
@@ -297,79 +335,117 @@ pub struct Highlight<'a> {
     pub time_window: Option<(f64, f64)>,
 }
 
-/// Cached non-hover scene attributes so hovering nodes never recomputes colors or filters edges.
-#[derive(PartialEq)]
-struct BaseKey {
+/// Layered cache for non-hover scene attributes:
+/// - Colors only rebuild when `color_mode` or `theme` changes.
+/// - Edge cutoff / node degrees / hubs only rebuild when `link_share` changes (using the
+///   pre-sorted descending edge prefix in O(visible_edges) instead of scanning all edges).
+/// - Scaled radii only multiply by `node_scale` without touching edges or colors.
+pub struct SceneCache {
+    color_key: (ColorMode, ThemePreset),
     link_share_bits: u32,
     node_scale_bits: u32,
-    color_mode: ColorMode,
-    theme: ThemePreset,
-}
-
-pub struct SceneCache {
-    key: BaseKey,
     pub threshold: f32,
+    /// Leading slice length in `Graph::edges` (sorted descending) with `similarity >= threshold`.
+    pub visible_count: usize,
     pub colors: Vec<[u8; 3]>,
     pub cluster_colors: Vec<[u8; 3]>,
+    base_radii: Vec<f32>,
     pub radii: Vec<f32>,
     /// Top-degree hub flag per node (renders a delicate concentric reticle ring).
     pub is_hub: Vec<bool>,
-    /// Indices into `Graph::edges` that pass `threshold`.
-    visible_edges: Vec<usize>,
 }
 
 impl SceneCache {
     pub fn update<'a>(cache: &'a mut Option<Self>, graph: &Graph, settings: &Settings) -> &'a Self {
-        let key = BaseKey {
-            link_share_bits: settings.link_share.to_bits(),
-            node_scale_bits: settings.node_scale.to_bits(),
-            color_mode: settings.color_mode,
-            theme: settings.theme,
-        };
-        if cache.as_ref().is_none_or(|c| c.key != key) {
-            *cache = Some(Self::build(graph, settings, key));
+        let color_key = (settings.color_mode, settings.theme);
+        let link_bits = settings.link_share.to_bits();
+        let scale_bits = settings.node_scale.to_bits();
+
+        match cache {
+            None => {
+                let (colors, cluster_colors) = compute_colors(graph, settings);
+                let (threshold, visible_count, base_radii, is_hub) = compute_topology(graph, settings.link_share);
+                let radii = base_radii.iter().map(|&r| r * settings.node_scale).collect();
+                *cache = Some(Self {
+                    color_key,
+                    link_share_bits: link_bits,
+                    node_scale_bits: scale_bits,
+                    threshold,
+                    visible_count,
+                    colors,
+                    cluster_colors,
+                    base_radii,
+                    radii,
+                    is_hub,
+                });
+            }
+            Some(c) => {
+                if c.color_key != color_key {
+                    let (colors, cluster_colors) = compute_colors(graph, settings);
+                    c.colors = colors;
+                    c.cluster_colors = cluster_colors;
+                    c.color_key = color_key;
+                }
+                let mut scale_dirty = c.node_scale_bits != scale_bits;
+                if c.link_share_bits != link_bits {
+                    let (threshold, visible_count, base_radii, is_hub) = compute_topology(graph, settings.link_share);
+                    c.threshold = threshold;
+                    c.visible_count = visible_count;
+                    c.base_radii = base_radii;
+                    c.is_hub = is_hub;
+                    c.link_share_bits = link_bits;
+                    scale_dirty = true;
+                }
+                if scale_dirty {
+                    let s = settings.node_scale;
+                    c.radii.resize(c.base_radii.len(), 0.0);
+                    for (dst, &base) in c.radii.iter_mut().zip(&c.base_radii) {
+                        *dst = base * s;
+                    }
+                    c.node_scale_bits = scale_bits;
+                }
+            }
         }
         cache.as_ref().unwrap()
     }
+}
 
-    fn build(graph: &Graph, settings: &Settings, key: BaseKey) -> Self {
-        let n = graph.nodes.len();
-        let threshold = graph.threshold_for(1.0 - settings.link_share);
-        let palette = Palette::of(settings.theme);
-        let cluster_colors: Vec<[u8; 3]> = graph
-            .clusters
-            .iter()
-            .map(|c| cluster_palette_color(c.hue_slot, palette))
-            .collect();
-        let colors = match settings.color_mode {
-            ColorMode::Spectrum => spectrum_colors(graph, palette),
-            ColorMode::Cluster => cluster_node_colors(graph, &cluster_colors, palette.is_light),
-            ColorMode::Age => age_colors(graph, palette),
-        };
+fn compute_colors(graph: &Graph, settings: &Settings) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
+    let palette = Palette::of(settings.theme);
+    let cluster_colors: Vec<[u8; 3]> = graph
+        .clusters
+        .iter()
+        .map(|c| cluster_palette_color(c.hue_slot, palette))
+        .collect();
+    let colors = match settings.color_mode {
+        ColorMode::Spectrum => spectrum_colors(graph, palette),
+        ColorMode::Cluster => cluster_node_colors(graph, &cluster_colors, palette.is_light),
+        ColorMode::Age => age_colors(graph, palette),
+    };
+    (colors, cluster_colors)
+}
 
-        let mut visible_edges = Vec::new();
-        let mut degree = vec![0u32; n];
-        for (idx, e) in graph.edges.iter().enumerate() {
-            if e.similarity >= threshold {
-                visible_edges.push(idx);
-                degree[e.a as usize] += 1;
-                degree[e.b as usize] += 1;
-            }
-        }
-        // Mark top ~7% highest-degree nodes as subtle architectural landmarks.
-        let mut sorted_deg = degree.clone();
-        sorted_deg.sort_unstable();
-        let hub_cutoff = sorted_deg
-            .get((n.saturating_mul(93)) / 100)
-            .copied()
-            .unwrap_or(u32::MAX)
-            .max(5);
-        let is_hub: Vec<bool> = degree.iter().map(|&d| d >= hub_cutoff).collect();
-
-        let radii: Vec<f32> =
-            degree.iter().map(|&d| (0.19 + 0.062 * (d as f32).sqrt()) * settings.node_scale).collect();
-        Self { key, threshold, colors, cluster_colors, radii, is_hub, visible_edges }
+fn compute_topology(graph: &Graph, link_share: f32) -> (f32, usize, Vec<f32>, Vec<bool>) {
+    let n = graph.nodes.len();
+    let threshold = graph.threshold_for(1.0 - link_share);
+    let visible_count = graph.visible_edge_count(threshold);
+    let mut degree = vec![0u32; n];
+    for e in &graph.edges[..visible_count] {
+        degree[e.a as usize] += 1;
+        degree[e.b as usize] += 1;
     }
+    // Mark top ~7% highest-degree nodes as subtle architectural landmarks.
+    let mut sorted_deg = degree.clone();
+    let hub_idx = (n.saturating_mul(93)) / 100;
+    let hub_cutoff = if hub_idx < sorted_deg.len() {
+        let (_, &mut val, _) = sorted_deg.select_nth_unstable(hub_idx);
+        val.max(5)
+    } else {
+        u32::MAX
+    };
+    let is_hub: Vec<bool> = degree.iter().map(|&d| d >= hub_cutoff).collect();
+    let base_radii: Vec<f32> = degree.iter().map(|&d| 0.19 + 0.062 * (d as f32).sqrt()).collect();
+    (threshold, visible_count, base_radii, is_hub)
 }
 
 pub struct Scene {
@@ -377,7 +453,8 @@ pub struct Scene {
     pub nodes: Vec<NodeInstance>,
     /// How many of `nodes` are fully lit; those hide what lies behind them.
     pub solid: u32,
-    pub edges: Vec<EdgeInstance>,
+    /// Tiny list of focused edges radiating from `highlight.focus` (0..degree).
+    pub focus_edges: Vec<EdgeInstance>,
     /// World-space radius per node index, for hit testing.
     pub radii: Vec<f32>,
     /// Per-cluster display color, matching the rendered nodes.
@@ -385,11 +462,100 @@ pub struct Scene {
     pub visible_edges: usize,
 }
 
-/// Builds GPU instance buffers from the cached base data and current interactive highlight.
-pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highlight: Highlight) -> Scene {
+/// Builds the static/filtered base edge buffer (uploaded ONLY when links, brightness, theme,
+/// color mode, or static filters change — NEVER touched on hover/unhover/selection!).
+pub fn build_base_edges(
+    graph: &Graph,
+    cache: &SceneCache,
+    settings: &Settings,
+    highlight: &Highlight,
+) -> (Vec<EdgeInstance>, usize) {
     let n = graph.nodes.len();
     let palette = Palette::of(settings.theme);
-    // Warm amber focus on dark studio; crisp warm ochre on light paper.
+    let has_static_filter = highlight.search.is_some() || highlight.cluster.is_some() || highlight.time_window.is_some();
+
+    let time_active = |i: usize| -> bool {
+        highlight.time_window.is_none_or(|(lo, hi)| {
+            let t = graph.nodes[i].create_time;
+            t >= lo && t <= hi
+        })
+    };
+
+    let static_lit: Vec<bool> = if has_static_filter {
+        (0..n)
+            .map(|i| {
+                let in_search = highlight.search.is_none_or(|m| m.get(i).copied().unwrap_or(false));
+                let in_cluster = highlight.cluster.is_none_or(|c| graph.node_cluster.get(i) == Some(&c));
+                in_search && in_cluster && time_active(i)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let brightness = settings.link_brightness;
+    let range = (graph.max_similarity() - cache.threshold).max(1e-6);
+    let visible_slice = &graph.edges[..cache.visible_count];
+    let mut edges = Vec::with_capacity(visible_slice.len());
+    let mut drawn_edges = 0usize;
+
+    let soft_knee = |raw: f32| -> f32 {
+        let raw = raw.max(0.0);
+        if raw <= 0.62 {
+            raw
+        } else {
+            0.62 + 0.38 * (1.0 - (-(raw - 0.62) * 1.8).exp())
+        }
+    };
+
+    for e in visible_slice {
+        let (a, b) = (e.a as usize, e.b as usize);
+        if highlight.time_window.is_some() && (!time_active(a) || !time_active(b)) {
+            continue;
+        }
+        drawn_edges += 1;
+        let strength = ((e.similarity - cache.threshold) / range).clamp(0.0, 1.0);
+        let seed = edge_pulse_seed(e.a, e.b);
+
+        let (alpha_f, pulse_seed) = if has_static_filter {
+            if static_lit[a] && static_lit[b] {
+                (soft_knee((0.10 + 0.34 * strength) * brightness), seed)
+            } else {
+                // `2.0 + seed` tags static-filter-dimmed filaments so `fs_edge` keeps them
+                // stably dimmed without ever flashing brighter when focus changes.
+                (0.028 + 0.055 * strength, 2.0 + seed)
+            }
+        } else {
+            let base_a = if palette.is_light { 0.11 + 0.34 * strength } else { 0.08 + 0.30 * strength };
+            (soft_knee(base_a * brightness), seed)
+        };
+
+        let alpha = (alpha_f.clamp(0.0, 1.0) * 255.0) as u8;
+        let ca = cache.colors[a];
+        let cb = cache.colors[b];
+        edges.push(EdgeInstance {
+            a: graph.nodes[a].position,
+            b: graph.nodes[b].position,
+            color_a: [ca[0], ca[1], ca[2], alpha],
+            color_b: [cb[0], cb[1], cb[2], alpha],
+            width: 0.75 + 0.55 * strength,
+            pulse_seed,
+        });
+    }
+    (edges, drawn_edges)
+}
+
+/// Builds ONLY the interactive layers (`nodes` + the tiny `focus_edges` overlay for the focused
+/// node) in O(N + degree), keeping hover/selection instantaneous even with 200,000+ edges.
+pub fn build_interactive_scene(
+    graph: &Graph,
+    cache: &SceneCache,
+    settings: &Settings,
+    highlight: &Highlight,
+    visible_edges: usize,
+) -> Scene {
+    let n = graph.nodes.len();
+    let palette = Palette::of(settings.theme);
     let focus_rgb = palette.amber_rgb;
 
     let time_active = |i: usize| -> bool {
@@ -399,140 +565,87 @@ pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highl
         })
     };
 
-    let has_filter =
-        highlight.focus.is_some() || highlight.search.is_some() || highlight.cluster.is_some() || highlight.time_window.is_some();
+    let has_static_filter = highlight.search.is_some() || highlight.cluster.is_some() || highlight.time_window.is_some();
+    let has_focus = highlight.focus.is_some();
 
-    let mut lit = vec![!has_filter; n];
-    if has_filter {
-        let base_filter = highlight.search.is_some() || highlight.cluster.is_some() || highlight.time_window.is_some();
-        if base_filter && highlight.focus.is_none() {
-            for (i, slot) in lit.iter_mut().enumerate() {
-                let in_search = highlight.search.is_none_or(|m| m[i]);
-                let in_cluster = highlight.cluster.is_none_or(|c| graph.node_cluster.get(i) == Some(&c));
-                *slot = in_search && in_cluster && time_active(i);
-            }
-        } else {
-            if let Some(search) = highlight.search {
-                for (i, &m) in search.iter().enumerate() {
-                    if m && time_active(i) {
-                        lit[i] = true;
-                    }
-                }
-            }
-            if let Some(cluster) = highlight.cluster {
-                for (i, &c) in graph.node_cluster.iter().enumerate() {
-                    if c == cluster && time_active(i) {
-                        lit[i] = true;
-                    }
-                }
-            }
-            if let Some(focus) = highlight.focus {
-                lit[focus] = true;
-                for &(neighbor, sim) in graph.adjacency_of(focus) {
-                    if sim >= cache.threshold && time_active(neighbor) {
-                        lit[neighbor] = true;
-                    }
-                }
-            }
+    // `static_lit[i]` tracks whether node `i` passes active Search / Topic / Time filters.
+    // Static-filter-dimmed nodes keep `emphasis = 0.0` (always dimmed); nodes that pass static
+    // filters but are dimmed solely because of hover/selection get `emphasis = -1.0` so the
+    // shader animates their dimming smoothly with `dim_blend` without ever flickering filters!
+    let mut static_lit = vec![true; n];
+    if has_static_filter {
+        for (i, slot) in static_lit.iter_mut().enumerate() {
+            let in_search = highlight.search.is_none_or(|m| m.get(i).copied().unwrap_or(false));
+            let in_cluster = highlight.cluster.is_none_or(|c| graph.node_cluster.get(i) == Some(&c));
+            *slot = in_search && in_cluster && time_active(i);
         }
     }
 
-    let brightness = settings.link_brightness;
-    let range = (graph.max_similarity() - cache.threshold).max(1e-6);
-    let mut edges = Vec::with_capacity(cache.visible_edges.len());
-    let mut focus_edges = Vec::new();
-    let mut drawn_edges = 0usize;
-
+    // Build focused edges directly from O(degree) adjacency list (typically 0..30 edges!).
     let mut neighbor_of_focus = vec![false; n];
+    let mut focus_edges = Vec::new();
     if let Some(focus) = highlight.focus {
-        for &(neighbor, sim) in graph.adjacency_of(focus) {
-            if sim >= cache.threshold && time_active(neighbor) {
-                neighbor_of_focus[neighbor] = true;
+        let range = (graph.max_similarity() - cache.threshold).max(1e-6);
+        let focus_in_time = time_active(focus);
+        for &(other, sim) in graph.adjacency_of(focus) {
+            // Adjacency is sorted descending by similarity, so we can break early!
+            if sim < cache.threshold {
+                break;
             }
-        }
-    }
-
-    for &edge_idx in &cache.visible_edges {
-        let e = &graph.edges[edge_idx];
-        let (a, b) = (e.a as usize, e.b as usize);
-        if !time_active(a) || !time_active(b) {
-            continue;
-        }
-        drawn_edges += 1;
-        let strength = ((e.similarity - cache.threshold) / range).clamp(0.0, 1.0);
-        let touches_focus = highlight.focus.is_some_and(|f| f == a || f == b);
-        let both_lit = lit[a] && lit[b];
-        let seed = edge_pulse_seed(e.a, e.b);
-
-        if touches_focus {
-            // Always orient focused edges `pos_a = focused node (along = 0.0) -> pos_b = neighbor (along = 1.0)`
-            // so the traveling highlight wave radiates outward on connect and retracts back on disconnect.
-            let focus_idx = highlight.focus.unwrap();
-            let other = if focus_idx == a { b } else { a };
+            if !focus_in_time || !time_active(other) {
+                continue;
+            }
+            neighbor_of_focus[other] = true;
+            let strength = ((sim - cache.threshold) / range).clamp(0.0, 1.0);
             let alpha = ((0.64 + 0.34 * strength).clamp(0.0, 1.0) * 255.0) as u8;
             let other_tint = blend_rgb(focus_rgb, cache.colors[other], 0.35);
-            let instance = EdgeInstance {
-                a: graph.nodes[focus_idx].position,
+            let seed = edge_pulse_seed(focus.min(other) as u32, focus.max(other) as u32);
+            focus_edges.push(EdgeInstance {
+                a: graph.nodes[focus].position,
                 b: graph.nodes[other].position,
                 color_a: [focus_rgb[0], focus_rgb[1], focus_rgb[2], alpha],
                 color_b: [other_tint[0], other_tint[1], other_tint[2], alpha],
                 width: 1.35 + 0.80 * strength,
                 pulse_seed: 10.0 + seed,
-            };
-            focus_edges.push(instance);
-        } else {
-            let soft_knee = |raw: f32| -> f32 {
-                let raw = raw.max(0.0);
-                if raw <= 0.62 {
-                    raw
-                } else {
-                    0.62 + 0.38 * (1.0 - (-(raw - 0.62) * 1.8).exp())
-                }
-            };
-            let alpha_f = if has_filter {
-                if both_lit && highlight.focus.is_none() {
-                    soft_knee((0.10 + 0.34 * strength) * brightness)
-                } else {
-                    0.028 + 0.055 * strength
-                }
-            } else {
-                let base_a = if palette.is_light { 0.11 + 0.34 * strength } else { 0.08 + 0.30 * strength };
-                soft_knee(base_a * brightness)
-            };
-            let alpha = (alpha_f.clamp(0.0, 1.0) * 255.0) as u8;
-            let ca = cache.colors[a];
-            let cb = cache.colors[b];
-            edges.push(EdgeInstance {
-                a: graph.nodes[a].position,
-                b: graph.nodes[b].position,
-                color_a: [ca[0], ca[1], ca[2], alpha],
-                color_b: [cb[0], cb[1], cb[2], alpha],
-                width: 0.75 + 0.55 * strength,
-                pulse_seed: seed,
             });
         }
     }
-    edges.extend(focus_edges);
+
+    let is_lit = |i: usize| -> bool {
+        if has_focus {
+            if Some(i) == highlight.focus || neighbor_of_focus[i] {
+                return true;
+            }
+            if highlight.search.is_some_and(|m| m.get(i).copied().unwrap_or(false)) && time_active(i) {
+                return true;
+            }
+            if highlight.cluster.is_some_and(|c| graph.node_cluster.get(i) == Some(&c)) && time_active(i) {
+                return true;
+            }
+            false
+        } else {
+            static_lit[i]
+        }
+    };
 
     let instance = |i: usize, alpha: u8, emphasis: f32| {
         let [r, g, b] = cache.colors[i];
         NodeInstance { position: graph.nodes[i].position, radius: cache.radii[i], color: [r, g, b, alpha], emphasis }
     };
-    let mut nodes: Vec<NodeInstance> = (0..n)
-        .filter(|&i| lit[i] && Some(i) != highlight.focus)
-        .map(|i| {
-            // `0.45` tags direct neighbors of the focused node so the shader illuminates them
-            // right as the traveling highlight wave arrives along their connecting edge.
-            let emp = if neighbor_of_focus[i] {
+
+    let mut nodes = Vec::with_capacity(n);
+    for (i, &is_neighbor) in neighbor_of_focus.iter().enumerate() {
+        if is_lit(i) && Some(i) != highlight.focus {
+            let emp = if is_neighbor {
                 0.45
             } else if cache.is_hub[i] {
                 0.25
             } else {
                 0.0
             };
-            instance(i, 255, emp)
-        })
-        .collect();
+            nodes.push(instance(i, 255, emp));
+        }
+    }
     if let Some(focus) = highlight.focus {
         let [r, g, b] = focus_rgb;
         nodes.push(NodeInstance {
@@ -544,15 +657,22 @@ pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highl
     }
     let solid = nodes.len() as u32;
     let dim_alpha = if palette.is_light { 58 } else { 38 };
-    nodes.extend((0..n).filter(|&i| !lit[i]).map(|i| instance(i, dim_alpha, 0.0)));
+    for (i, &is_static_lit) in static_lit.iter().enumerate() {
+        if !is_lit(i) {
+            // Focus-only dimmed nodes (`is_static_lit == true`) get `-1.0` so the shader smoothly
+            // fades them in/out with `dim_blend`; static-filter-dimmed nodes keep `0.0` (always dim).
+            let emp = if has_focus && is_static_lit { -1.0 } else { 0.0 };
+            nodes.push(instance(i, dim_alpha, emp));
+        }
+    }
 
     Scene {
         nodes,
         solid,
-        edges,
+        focus_edges,
         radii: cache.radii.clone(),
         cluster_colors: cache.cluster_colors.clone(),
-        visible_edges: drawn_edges,
+        visible_edges,
     }
 }
 
@@ -619,12 +739,14 @@ fn spectrum_colors(graph: &Graph, palette: Palette) -> Vec<[u8; 3]> {
     let positions = graph.positions();
     let bounds = Bounds::of(&positions);
     let r = bounds.radius.max(1e-3);
+    // Precompute a 256-entry OKLCH gradient LUT once instead of converting RGB->OKLCH->RGB per node.
+    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| dual_spectrum_color(i as f32 / 255.0, palette));
     positions
         .iter()
         .map(|p| {
             let dx = (p[0] - bounds.center[0]) * 0.82 + (p[2] - bounds.center[2]) * 0.57;
             let t = (dx / (r * 1.45) + 0.5).clamp(0.0, 1.0);
-            let base = dual_spectrum_color(t, palette);
+            let base = lut[(t * 255.0).round() as usize];
             let dy = (p[1] - bounds.center[1]) / r;
             let lift = if palette.is_light { 1.0 - 0.08 * dy } else { 1.0 + 0.08 * dy };
             base.map(|ch| (f32::from(ch) * lift).clamp(0.0, 255.0).round() as u8)
@@ -672,12 +794,13 @@ fn cluster_node_colors(graph: &Graph, cluster_colors: &[[u8; 3]], is_light: bool
 fn age_colors(graph: &Graph, palette: Palette) -> Vec<[u8; 3]> {
     let (min, max) = graph.time_span;
     let span = (max - min).max(1.0);
+    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| age_gradient_color(i as f32 / 255.0, palette));
     graph
         .nodes
         .iter()
         .map(|node| {
             let t = ((node.create_time - min) / span).clamp(0.0, 1.0) as f32;
-            age_gradient_color(t, palette)
+            lut[(t * 255.0).round() as usize]
         })
         .collect()
 }
@@ -813,5 +936,75 @@ mod tests {
         assert_eq!(oklch_to_rgb(1.0, 0.0, 0.0), [255, 255, 255]);
         let cyan = oklch_to_rgb(0.8, 0.13, 195.0f32.to_radians());
         assert!(cyan[2] > cyan[0] && cyan[1] > cyan[0]);
+    }
+
+    #[test]
+    fn static_filter_dimmed_nodes_stay_dimmed_and_focus_edges_are_decoupled() {
+        use crate::database::sqlite;
+        use crate::importer::parser::{Conversation, Message};
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, create_time REAL NOT NULL,
+             update_time REAL NOT NULL, content_hash BLOB NOT NULL, x REAL, y REAL, z REAL) STRICT;
+             CREATE TABLE messages (conversation_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+             create_time REAL, text TEXT NOT NULL, PRIMARY KEY (conversation_id, seq)) STRICT, WITHOUT ROWID;
+             CREATE VIRTUAL TABLE messages_fts USING fts5(conversation_id UNINDEXED, title, body);
+             CREATE TABLE segments (conversation_id TEXT NOT NULL, seq INTEGER NOT NULL, text TEXT NOT NULL,
+             tokens INTEGER NOT NULL, embedding BLOB, PRIMARY KEY (conversation_id, seq)) STRICT;
+             CREATE TABLE edges (source TEXT NOT NULL, target TEXT NOT NULL, similarity REAL NOT NULL,
+             PRIMARY KEY (source, target)) STRICT, WITHOUT ROWID;
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;",
+        )
+        .unwrap();
+        for i in 0..6 {
+            let conv = Conversation {
+                id: format!("c{i}"),
+                title: format!("Topic {i}"),
+                create_time: 1000.0 + i as f64 * 100.0,
+                update_time: 1000.0 + i as f64 * 100.0,
+                messages: vec![Message { role: "user".into(), create_time: None, text: "hi".into() }],
+            };
+            sqlite::upsert_conversation(&conn, &conv, &[i as u8]).unwrap();
+        }
+        let pos: Vec<(&str, [f64; 3])> = [
+            ("c0", [0.0, 0.0, 0.0]),
+            ("c1", [1.0, 0.0, 0.0]),
+            ("c2", [2.0, 0.0, 0.0]),
+            ("c3", [10.0, 0.0, 0.0]),
+            ("c4", [11.0, 0.0, 0.0]),
+            ("c5", [12.0, 0.0, 0.0]),
+        ]
+        .into_iter()
+        .collect();
+        let edges = [("c0", "c1", 0.95), ("c1", "c2", 0.92), ("c3", "c4", 0.94), ("c4", "c5", 0.91), ("c0", "c3", 0.60)];
+        sqlite::replace_graph(&mut conn, &edges, &pos).unwrap();
+
+        let graph = Graph::load(&conn).unwrap();
+        // Edges must be sorted descending by similarity for O(log E) prefix slicing.
+        assert!(graph.edges.windows(2).all(|w| w[0].similarity >= w[1].similarity));
+
+        let settings = Settings { link_share: 1.0, ..Settings::default() };
+        let mut cache = None;
+        let cache_ref = SceneCache::update(&mut cache, &graph, &settings);
+
+        // Static time filter with NO hover focus: filtered-out nodes MUST have emphasis == 0.0 (never -1.0!)
+        // so `dim_blend = 0.0` never pops them back to 100% opaque.
+        let static_hl = Highlight { focus: None, search: None, cluster: None, time_window: Some((1000.0, 1250.0)) };
+        let (base_edges, visible) = build_base_edges(&graph, cache_ref, &settings, &static_hl);
+        assert_eq!(visible, 2); // only c0-c1 and c1-c2 are inside 1000..=1250
+        assert_eq!(base_edges.len(), 2);
+        let static_scene = build_interactive_scene(&graph, cache_ref, &settings, &static_hl, visible);
+        assert_eq!(static_scene.solid, 3);
+        assert!(static_scene.focus_edges.is_empty());
+        assert!(static_scene.nodes[3..].iter().all(|n| n.emphasis == 0.0));
+
+        // Focus hover with NO static filter: non-neighbor dimmed nodes get emphasis == -1.0
+        // (smoothly animated by `dim_blend`) and `focus_edges` holds only edges touching focus.
+        let focus_hl = Highlight { focus: Some(0), search: None, cluster: None, time_window: None };
+        let focus_scene = build_interactive_scene(&graph, cache_ref, &settings, &focus_hl, graph.edges.len());
+        assert_eq!(focus_scene.focus_edges.len(), 2); // c0-c1 and c0-c3
+        assert!(focus_scene.focus_edges.iter().all(|e| e.pulse_seed >= 10.0));
+        let solid = focus_scene.solid as usize;
+        assert!(focus_scene.nodes[solid..].iter().all(|n| n.emphasis == -1.0));
     }
 }

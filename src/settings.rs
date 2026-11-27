@@ -15,7 +15,7 @@ const KEY: &str = "settings";
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Fraction (`0.01..=1`) of candidate links shown, strongest first.
+    /// Fraction (`0.001..=1`) of candidate links shown, strongest first.
     pub link_share: f32,
     pub node_scale: f32,
     pub link_brightness: f32,
@@ -470,12 +470,27 @@ impl Settings {
         }
     }
 
-    /// Saved settings, or the defaults when none are stored or they no longer parse.
-    pub fn load(conn: &Connection) -> Result<Self> {
-        let Some(json) = sqlite::ui_setting(conn, KEY)? else { return Ok(Self::default()) };
+    /// Smart default `link_share` so huge exports (100k+ candidate edges) open crisp and responsive.
+    pub fn default_link_share_for(edge_count: usize) -> f32 {
+        if edge_count > 24_000 {
+            (6_000.0 / edge_count as f32).clamp(0.005, 0.25)
+        } else {
+            0.25
+        }
+    }
+
+    pub fn default_for_edges(edge_count: usize) -> Self {
+        Self { link_share: Self::default_link_share_for(edge_count), ..Self::default() }
+    }
+
+    /// Saved settings, or smart defaults for a graph with `edge_count` candidate edges.
+    pub fn load(conn: &Connection, edge_count: usize) -> Result<Self> {
+        let Some(json) = sqlite::ui_setting(conn, KEY)? else {
+            return Ok(Self::default_for_edges(edge_count));
+        };
         Ok(serde_json::from_str::<Self>(&json).unwrap_or_else(|error| {
             eprintln!("ignoring unreadable saved settings: {error}");
-            Self::default()
+            Self::default_for_edges(edge_count)
         })
         .sanitized())
     }
@@ -486,7 +501,7 @@ impl Settings {
 
     fn sanitized(mut self) -> Self {
         let finite_or = |v: f32, default: f32| if v.is_finite() { v } else { default };
-        self.link_share = finite_or(self.link_share, 0.25).clamp(0.01, 1.0);
+        self.link_share = finite_or(self.link_share, 0.25).clamp(0.001, 1.0);
         self.node_scale = finite_or(self.node_scale, 1.0).clamp(0.5, 2.5);
         self.link_brightness = finite_or(self.link_brightness, 1.0).clamp(0.2, 2.5);
         self.yaw = finite_or(self.yaw, 0.0);

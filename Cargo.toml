@@ -42,6 +42,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[profile.dev]
+# Keep debug symbols & fast incremental builds while optimizing tight loops over large graphs.
+opt-level = 1
+
 [profile.dev.package."*"]
 # Embedding inference and layout are unusably slow unoptimized; keep our crate fast to rebuild.
 opt-level = 2

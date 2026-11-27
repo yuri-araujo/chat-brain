@@ -45,7 +45,7 @@ const KEY_TURN: f32 = std::f32::consts::PI / 12.0;
 const POWER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf, wallpaper: bool) -> Result<()> {
-    let settings = Settings::load(&conn)?;
+    let settings = Settings::load(&conn, graph.edges.len())?;
     let builder = EventLoop::builder();
     #[cfg(windows)]
     let (mut builder, wallpaper) = {
@@ -252,6 +252,10 @@ struct View {
     /// Last built instance data; hit testing keeps using it while a rebuild is pending.
     scene: Option<Scene>,
     scene_dirty: bool,
+    /// True when the static/filtered base edge buffer must be rebuilt & uploaded to the GPU.
+    base_edges_dirty: bool,
+    /// Last built base edge count (preserved across hover/focus-only rebuilds).
+    base_edge_count: usize,
     cursor: Option<[f32; 2]>,
     modifiers: ModifiersState,
     press: Option<Press>,
@@ -537,6 +541,7 @@ impl App {
                         view.scene_cache = None;
                         view.scene = None;
                         view.scene_dirty = true;
+                        view.base_edges_dirty = true;
                         for i in 0..view.panes.len() {
                             view.refit(i, &self.shared);
                         }
@@ -676,16 +681,17 @@ impl ApplicationHandler for App {
                             Some(Command::Relayout) => shared.start_relayout(),
                             _ => {}
                         }
-                        if view.mode != Mode::Wallpaper
-                            && !view.busy()
-                            && !shared.settings.spin
-                            && let Some(pane) = view.panes.get(view.active)
-                        {
-                            shared.settings.yaw = pane.camera.yaw;
-                            shared.settings.pitch = pane.camera.pitch;
-                        }
-                        if let Err(error) = shared.persist() {
-                            self.fail(event_loop, error);
+                        if !view.busy() {
+                            if view.mode != Mode::Wallpaper
+                                && !shared.settings.spin
+                                && let Some(pane) = view.panes.get(view.active)
+                            {
+                                shared.settings.yaw = pane.camera.yaw;
+                                shared.settings.pitch = pane.camera.pitch;
+                            }
+                            if let Err(error) = shared.persist() {
+                                self.fail(event_loop, error);
+                            }
                         }
                     }
                     Err(error) => self.fail(event_loop, error),
@@ -824,6 +830,7 @@ impl ApplicationHandler for App {
                 }
                 if shared.explorer.clear() {
                     view.scene_dirty = true;
+                    view.base_edges_dirty = true;
                     view.ease_hud_shift(shared);
                 } else if view.mode == Mode::Live {
                     view.set_panel(false, shared, wallpaper);
@@ -851,19 +858,23 @@ impl ApplicationHandler for App {
                     Key::Character("1") => {
                         shared.settings.color_mode = ColorMode::Spectrum;
                         view.scene_dirty = true;
+                        view.base_edges_dirty = true;
                     }
                     Key::Character("2") => {
                         shared.settings.color_mode = ColorMode::Cluster;
                         view.scene_dirty = true;
+                        view.base_edges_dirty = true;
                     }
                     Key::Character("3") => {
                         shared.settings.color_mode = ColorMode::Age;
                         view.scene_dirty = true;
+                        view.base_edges_dirty = true;
                     }
                     Key::Character("t" | "T") => {
                         shared.settings.toggle_light_dark();
                         theme::apply_preset(&view.egui_ctx, shared.settings.theme);
                         view.scene_dirty = true;
+                        view.base_edges_dirty = true;
                     }
                     Key::Character("s" | "S") => {
                         shared.settings.node_style = shared.settings.node_style.next();
@@ -991,7 +1002,7 @@ impl View {
             attributes.with_class_name("ChatBrain.Wallpaper")
         };
         let window = Arc::new(event_loop.create_window(attributes).context("creating window")?);
-        let gpu = Gpu::new(window.clone())?;
+        let gpu = Gpu::new(window.clone(), mode == Mode::Window)?;
         let graph_renderer = GraphRenderer::new(&gpu.device, gpu.config.format);
 
         let egui_ctx = egui::Context::default();
@@ -1024,6 +1035,8 @@ impl View {
             scene_cache: None,
             scene: None,
             scene_dirty: true,
+            base_edges_dirty: true,
+            base_edge_count: 0,
             cursor: None,
             modifiers: ModifiersState::empty(),
             press: None,
@@ -1053,6 +1066,7 @@ impl View {
         self.next_repaint = None;
         self.last_anim = None;
         self.scene_dirty = true;
+        self.base_edges_dirty = true;
         self.window.request_redraw();
     }
 
@@ -1208,14 +1222,11 @@ impl View {
             || self.egui_ctx.input(|i| i.pointer.any_down())
     }
 
-    fn set_hovered(&mut self, hovered: Option<(usize, usize)>, has_selection: bool) {
+    fn set_hovered(&mut self, hovered: Option<(usize, usize)>, _has_selection: bool) {
         if self.hovered != hovered {
-            let node_changed = self.hovered.map(|h| h.1) != hovered.map(|h| h.1);
             self.hovered = hovered;
-            // When a node is already selected, focus stays on `selected`, so hovering doesn't alter the GPU scene.
-            if !has_selection {
-                self.scene_dirty |= node_changed;
-            }
+            // FocusAnim::step is the single source of truth for `scene_dirty` when the active
+            // focused node actually changes, preventing redundant rebuilds mid-retract.
             self.window.request_redraw();
         }
     }
@@ -1308,6 +1319,10 @@ impl View {
         let pane = &self.panes[p];
         let local = pane.local(cursor);
         let ratio = pane.region.scale;
+        let proj = pane.camera.projector(pane.region.size);
+        let node_scale = shared.settings.node_scale;
+        let min_reach = 7.5 * ratio;
+        let max_reach = (26.0 * ratio * node_scale.max(1.0) * 1.45).max(min_reach);
         let search_mask = shared.explorer.search_mask();
         let active_cluster = shared.explorer.active_cluster;
         let time_window = shared.explorer.time_window(&shared.graph);
@@ -1325,20 +1340,27 @@ impl View {
             });
             !(in_search && in_cluster && in_time)
         };
-        shared
-            .positions
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &position)| {
-                let at = pane.camera.project(position, pane.region.size)?;
-                let distance = (at.screen[0] - local[0]).hypot(at.screen[1] - local[1]);
-                let rad = if selected == Some(i) { scene.radii[i] * 1.45 } else { scene.radii[i] };
-                let reach = renderer::node_radius_px(rad, at.depth, pane.region.size, ratio, shared.settings.node_scale)
-                    .max(7.5 * ratio);
-                (distance <= reach).then_some((is_dimmed(i), at.depth, i))
-            })
-            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
-            .map(|(_, _, i)| (p, i))
+        let mut best: Option<(bool, f32, usize)> = None;
+        for (i, &position) in shared.positions.iter().enumerate() {
+            let Some(at) = proj.project(position) else { continue };
+            let dx = at.screen[0] - local[0];
+            if dx.abs() > max_reach {
+                continue;
+            }
+            let dy = at.screen[1] - local[1];
+            if dy.abs() > max_reach {
+                continue;
+            }
+            let rad = if selected == Some(i) { scene.radii[i] * 1.45 } else { scene.radii[i] };
+            let reach = renderer::node_radius_px_with_focal(rad, at.depth, proj.focal, ratio, node_scale).max(min_reach);
+            if dx * dx + dy * dy <= reach * reach {
+                let cand = (is_dimmed(i), at.depth, i);
+                if best.is_none_or(|b| (!cand.0 && b.0) || (cand.0 == b.0 && cand.1 < b.1)) {
+                    best = Some(cand);
+                }
+            }
+        }
+        best.map(|(_, _, i)| (p, i))
     }
 
     fn refresh_power_pause(&mut self, settings: &Settings, now: Instant) {
@@ -1452,6 +1474,7 @@ impl View {
         }
         if timeline_active && shared.explorer.step_timeline(anim_dt) {
             self.scene_dirty = true;
+            self.base_edges_dirty = true;
         }
 
         let desired_focus = if interactive {
@@ -1470,24 +1493,7 @@ impl View {
             self.window.request_redraw();
         }
 
-        if self.scene_dirty || self.scene.is_none() {
-            self.scene_dirty = false;
-            let cache = SceneCache::update(&mut self.scene_cache, &shared.graph, &shared.settings);
-            let highlight = if interactive {
-                let explorer = &shared.explorer;
-                Highlight {
-                    focus: self.focus_anim.active,
-                    search: explorer.search_mask(),
-                    cluster: explorer.active_cluster,
-                    time_window: explorer.time_window(&shared.graph),
-                }
-            } else {
-                Highlight { focus: None, search: None, cluster: None, time_window: None }
-            };
-            let scene = renderer::build_scene(&shared.graph, cache, &shared.settings, highlight);
-            self.graph_renderer.set_scene(&self.gpu.device, &self.gpu.queue, &scene.nodes, scene.solid, &scene.edges);
-            self.scene = Some(scene);
-        }
+        self.sync_scene(shared, interactive);
 
         let time_secs = if perf_mode {
             self.frozen_time
@@ -1518,6 +1524,12 @@ impl View {
         } else {
             (None, None)
         };
+
+        // If a UI control (e.g. LINKS slider, theme, topic filter) dirtied the scene during this
+        // frame, rebuild immediately before GPU draw so sliders have 0-frame lag and never stutter.
+        if self.scene_dirty || self.base_edges_dirty {
+            self.sync_scene(shared, interactive);
+        }
 
         if ambient_animating && !camera_moving && !theme_blending && !focus_moving {
             if self.mode == Mode::Window {
@@ -1619,6 +1631,49 @@ impl View {
             }
         }
         Ok(command)
+    }
+
+    /// Rebuilds only the dirty GPU layers: base edges ONLY when links/colors/static filters
+    /// changed; nodes + tiny focus-edges overlay when focus/scale changed.
+    fn sync_scene(&mut self, shared: &Shared, interactive: bool) {
+        if !self.scene_dirty && !self.base_edges_dirty && self.scene.is_some() {
+            return;
+        }
+        let rebuild_base = self.base_edges_dirty || self.scene.is_none();
+        self.scene_dirty = false;
+        self.base_edges_dirty = false;
+        let cache = SceneCache::update(&mut self.scene_cache, &shared.graph, &shared.settings);
+        let highlight = if interactive {
+            let explorer = &shared.explorer;
+            Highlight {
+                focus: self.focus_anim.active,
+                search: explorer.search_mask(),
+                cluster: explorer.active_cluster,
+                time_window: explorer.time_window(&shared.graph),
+            }
+        } else {
+            Highlight { focus: None, search: None, cluster: None, time_window: None }
+        };
+        if rebuild_base {
+            let (base_edges, visible_edges) = renderer::build_base_edges(&shared.graph, cache, &shared.settings, &highlight);
+            self.graph_renderer.set_base_edges(&self.gpu.device, &self.gpu.queue, &base_edges);
+            self.base_edge_count = visible_edges;
+        }
+        let scene = renderer::build_interactive_scene(
+            &shared.graph,
+            cache,
+            &shared.settings,
+            &highlight,
+            self.base_edge_count,
+        );
+        self.graph_renderer.set_interactive(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &scene.nodes,
+            scene.solid,
+            &scene.focus_edges,
+        );
+        self.scene = Some(scene);
     }
 
     #[allow(clippy::type_complexity)]
@@ -1739,8 +1794,11 @@ impl View {
         if let Some(command) = ui_response.command {
             self.command(pane_index, command, shared);
         }
-        if ui_response.scene_changed {
-            // Draw this frame as is; the next one picks up the new scene.
+        if ui_response.base_edges_changed {
+            self.base_edges_dirty = true;
+            self.scene_dirty = true;
+            self.window.request_redraw();
+        } else if ui_response.scene_changed {
             self.scene_dirty = true;
             self.window.request_redraw();
         }
