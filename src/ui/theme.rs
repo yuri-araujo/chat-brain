@@ -23,6 +23,8 @@ pub struct Palette {
     pub amber_rgb: [u8; 3],
     /// Translucent card surface.
     pub surface: Color32,
+    /// Airier semi-transparent glass surface for floating corner widgets.
+    pub glass_surface: Color32,
     /// Elevated pill / toolbar surface.
     pub surface_elevated: Color32,
     /// Near-opaque popup / dropdown / tooltip surface so underlying text never bleeds through.
@@ -97,23 +99,24 @@ const fn dark_palette(
         bg,
         teal_rgb,
         amber_rgb,
-        surface: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 222),
-        surface_elevated: rgba(elev[0], elev[1], elev[2], 232),
-        popup_bg: rgba(pop[0], pop[1], pop[2], 250),
+        surface: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 148),
+        glass_surface: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 112),
+        surface_elevated: rgba(elev[0], elev[1], elev[2], 156),
+        popup_bg: rgba(pop[0], pop[1], pop[2], 218),
         subtle: rgba(ink[0], ink[1], ink[2], 20),
         hovered: rgba(ink[0], ink[1], ink[2], 34),
         active: rgba(ink[0], ink[1], ink[2], 48),
         line: rgba(ink[0], ink[1], ink[2], 38),
         line_strong: rgba(ink[0], ink[1], ink[2], 76),
-        extreme_bg: rgba(ext[0], ext[1], ext[2], 205),
+        extreme_bg: rgba(ext[0], ext[1], ext[2], 118),
         ink: Color32::from_rgb(ink[0], ink[1], ink[2]),
         ink_muted: Color32::from_rgb(ink_muted[0], ink_muted[1], ink_muted[2]),
         ink_faint: Color32::from_rgb(ink_faint[0], ink_faint[1], ink_faint[2]),
         teal: Color32::from_rgb(teal_rgb[0], teal_rgb[1], teal_rgb[2]),
         amber: Color32::from_rgb(amber_rgb[0], amber_rgb[1], amber_rgb[2]),
         on_accent: Color32::from_rgb(bg[0], bg[1], bg[2]),
-        user_bubble: rgba(user_b[0], user_b[1], user_b[2], 210),
-        assistant_bubble: rgba(asst_b[0], asst_b[1], asst_b[2], 192),
+        user_bubble: rgba(user_b[0], user_b[1], user_b[2], 136),
+        assistant_bubble: rgba(asst_b[0], asst_b[1], asst_b[2], 116),
     }
 }
 
@@ -135,23 +138,24 @@ const fn light_palette(
         bg,
         teal_rgb,
         amber_rgb,
-        surface: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 238),
-        surface_elevated: rgba(elev[0], elev[1], elev[2], 246),
-        popup_bg: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 253),
+        surface: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 168),
+        glass_surface: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 132),
+        surface_elevated: rgba(elev[0], elev[1], elev[2], 178),
+        popup_bg: rgba(surface_rgb[0], surface_rgb[1], surface_rgb[2], 228),
         subtle: rgba(ink[0], ink[1], ink[2], 15),
         hovered: rgba(ink[0], ink[1], ink[2], 28),
         active: rgba(ink[0], ink[1], ink[2], 42),
         line: rgba(ink[0], ink[1], ink[2], 38),
         line_strong: rgba(ink[0], ink[1], ink[2], 78),
-        extreme_bg: rgba(ext[0], ext[1], ext[2], 222),
+        extreme_bg: rgba(ext[0], ext[1], ext[2], 136),
         ink: Color32::from_rgb(ink[0], ink[1], ink[2]),
         ink_muted: Color32::from_rgb(ink_muted[0], ink_muted[1], ink_muted[2]),
         ink_faint: Color32::from_rgb(ink_faint[0], ink_faint[1], ink_faint[2]),
         teal: Color32::from_rgb(teal_rgb[0], teal_rgb[1], teal_rgb[2]),
         amber: Color32::from_rgb(amber_rgb[0], amber_rgb[1], amber_rgb[2]),
         on_accent: Color32::from_rgb(252, 251, 249),
-        user_bubble: rgba(user_b[0], user_b[1], user_b[2], 226),
-        assistant_bubble: rgba(255, 255, 255, 236),
+        user_bubble: rgba(user_b[0], user_b[1], user_b[2], 154),
+        assistant_bubble: rgba(255, 255, 255, 150),
     }
 }
 
@@ -419,34 +423,45 @@ impl Palette {
         self.amber_rgb.map(|c| f32::from(c) / 255.0)
     }
 
-    /// Quiet matte-translucent card frame with 1px architectural border.
+    /// Quiet borderless translucent card frame.
     pub fn card(&self) -> Frame {
-        let shadow_alpha = if self.is_light { 24 } else { 125 };
+        let shadow_alpha = if self.is_light { 16 } else { 76 };
         Frame::new()
             .fill(self.surface)
-            .stroke(Stroke::new(1.0, self.line))
+            .stroke(Stroke::NONE)
             .corner_radius(14)
             .inner_margin(14)
-            .shadow(Shadow { offset: [0, 12], blur: 28, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
+            .shadow(Shadow { offset: [0, 10], blur: 26, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
     }
 
-    /// Compact rounded-full floating bar / pill.
-    pub fn pill(&self) -> Frame {
-        let shadow_alpha = if self.is_light { 22 } else { 120 };
+    /// Airier borderless semi-transparent smoked-glass frame for unobtrusive corner HUD widgets.
+    pub fn glass_card(&self) -> Frame {
+        let shadow_alpha = if self.is_light { 12 } else { 62 };
         Frame::new()
-            .fill(self.surface_elevated)
-            .stroke(Stroke::new(1.0, self.line))
-            .corner_radius(20)
-            .inner_margin(Margin::symmetric(12, 6))
+            .fill(self.glass_surface)
+            .stroke(Stroke::NONE)
+            .corner_radius(13)
+            .inner_margin(Margin::symmetric(12, 10))
             .shadow(Shadow { offset: [0, 8], blur: 22, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
     }
 
-    /// Transient hover card / popover.
+    /// Compact borderless rounded-full floating bar / pill.
+    pub fn pill(&self) -> Frame {
+        let shadow_alpha = if self.is_light { 14 } else { 68 };
+        Frame::new()
+            .fill(self.surface_elevated)
+            .stroke(Stroke::NONE)
+            .corner_radius(20)
+            .inner_margin(Margin::symmetric(12, 6))
+            .shadow(Shadow { offset: [0, 8], blur: 20, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
+    }
+
+    /// Transient borderless hover card / popover.
     pub fn tip(&self) -> Frame {
-        let shadow_alpha = if self.is_light { 26 } else { 125 };
+        let shadow_alpha = if self.is_light { 18 } else { 80 };
         Frame::new()
             .fill(self.popup_bg)
-            .stroke(Stroke::new(1.0, self.line_strong))
+            .stroke(Stroke::NONE)
             .corner_radius(12)
             .inner_margin(Margin::symmetric(12, 9))
             .shadow(Shadow { offset: [0, 8], blur: 22, spread: 0, color: Color32::from_black_alpha(shadow_alpha) })
@@ -799,7 +814,7 @@ fn visuals(p: Palette) -> egui::Visuals {
     // Near-opaque fill for default popups & ComboBox dropdowns; cards supply `palette.card()`.
     v.window_fill = p.popup_bg;
     v.panel_fill = p.surface;
-    v.window_stroke = Stroke::new(1.0, p.line_strong);
+    v.window_stroke = Stroke::NONE;
     v.window_corner_radius = CornerRadius::same(14);
     v.menu_corner_radius = CornerRadius::same(11);
     let shadow_alpha = if p.is_light { 24 } else { 125 };

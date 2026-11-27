@@ -111,6 +111,35 @@ pub fn import_with_progress(
     Ok(stats)
 }
 
+/// Upserts a batch of already-parsed conversations (e.g. from the local browser sync endpoint)
+/// in a single transaction, skipping unchanged chats via `blake3`.
+/// Returns `(ImportStats, changed_conversation_ids)`.
+pub fn upsert_conversations(conn: &mut Connection, conversations: &[Conversation]) -> Result<(ImportStats, Vec<String>)> {
+    let tx = conn.transaction()?;
+    let mut stats = ImportStats::default();
+    let mut changed_ids = Vec::new();
+    for conversation in conversations {
+        if conversation.messages.is_empty() {
+            stats.empty += 1;
+            continue;
+        }
+        let hash = content_hash(conversation);
+        match sqlite::upsert_conversation(&tx, conversation, hash.as_bytes())? {
+            Upsert::Inserted => {
+                stats.inserted += 1;
+                changed_ids.push(conversation.id.clone());
+            }
+            Upsert::Updated => {
+                stats.updated += 1;
+                changed_ids.push(conversation.id.clone());
+            }
+            Upsert::Unchanged => stats.unchanged += 1,
+        }
+    }
+    tx.commit()?;
+    Ok((stats, changed_ids))
+}
+
 /// Hash of everything that feeds the embeddings; timestamps are excluded so that
 /// metadata-only changes don't trigger re-embedding.
 fn content_hash(conversation: &Conversation) -> blake3::Hash {

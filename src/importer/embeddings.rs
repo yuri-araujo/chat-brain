@@ -2,11 +2,32 @@
 //! Produces L2-normalized, mean-pooled `multilingual-e5-small` vectors per segment.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
+
+static ORT_ENV: OnceLock<Environment> = OnceLock::new();
+static ORT_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Returns the single process-wide ONNX Runtime environment, initializing it lazily on first use.
+/// `ort` permits only one environment per process; keeping it alive in a `OnceLock` lets live
+/// syncs and repeated imports load and drop `Session`s cleanly without re-initializing `ort`.
+fn ort_environment() -> Result<&'static Environment> {
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    let _guard = ORT_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    let env = ort::init().with_name("chat-brain").build()?;
+    let _ = ORT_ENV.set(env);
+    Ok(ORT_ENV.get().expect("ORT_ENV initialized"))
+}
 
 use super::chunker::Tokens;
 
@@ -72,8 +93,8 @@ impl Embedder {
                 ..Default::default()
             }));
 
-        let environment = ort::init().with_name("chat-brain").build()?;
-        let session = Session::builder(&environment)?
+        let environment = ort_environment()?;
+        let session = Session::builder(environment)?
             .commit_from_file(&model)
             .with_context(|| format!("loading {}", model.display()))?;
         let wants_token_type_ids = session.inputs().iter().any(|input| input.name() == "token_type_ids");
@@ -126,5 +147,17 @@ impl Embedder {
             }
         }
         Ok(vectors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ort_environment_can_be_acquired_repeatedly() {
+        let a = ort_environment().expect("first ort env init");
+        let b = ort_environment().expect("second ort env reuse");
+        assert!(std::ptr::eq(a, b));
     }
 }

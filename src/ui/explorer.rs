@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use super::theme::{self, Palette, lerp_color};
 use crate::database::sqlite;
 use crate::graph::Graph;
+use crate::graph::insights::{self, format_compact, format_with_commas};
 use crate::importer::parser::Message;
 use crate::renderer;
 use crate::settings::{BackdropStyle, ColorMode, DateFormat, Display, FontPreset, NodeStyle, Settings, ThemePreset};
@@ -26,6 +27,7 @@ const SEARCH_LIMIT: usize = 80;
 /// Lean panel geometry in points; the camera frames the map beside the panels.
 pub const PANEL_WIDTH: f32 = 286.0;
 pub const CARD_WIDTH: f32 = 364.0;
+const STATS_WIDTH: f32 = 248.0;
 pub const MARGIN: f32 = 16.0;
 /// Clearance reserved at the bottom so panels never touch the Windows taskbar.
 pub const BOTTOM_CLEARANCE: f32 = 72.0;
@@ -77,7 +79,10 @@ pub struct Explorer {
     /// Collapsible state for each Settings accordion card.
     sec_appearance_open: bool,
     sec_wallpaper_open: bool,
+    sec_sync_open: bool,
     sec_graph_open: bool,
+    /// Expanded/collapsed state of the bottom-right Insights HUD card.
+    stats_open: bool,
     /// Temporary "Copied" confirmation badge keyed by button id.
     copied_tag: Option<(String, Instant)>,
     help_open: bool,
@@ -109,6 +114,8 @@ pub struct Input<'a> {
     pub area: egui::Rect,
     /// Optional status banner for background drag-and-drop import.
     pub import_status: Option<&'a str>,
+    /// Live status of the local browser sync listener.
+    pub sync_status: crate::sync::SyncStatus,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +125,8 @@ pub enum Command {
     OpenPanel,
     HidePanel,
     Relayout,
+    RegenerateSyncToken,
+    RefreshBrowserSync,
     FocusCluster(usize),
     Quit,
 }
@@ -135,6 +144,8 @@ pub struct Response {
     pub font_changed: bool,
     /// Performance mode toggled and animation timers must update.
     pub perf_changed: bool,
+    /// Browser sync server settings changed (enabled/port/token).
+    pub sync_changed: bool,
     /// Move the camera to this node.
     pub focus: Option<usize>,
     pub command: Option<Command>,
@@ -148,6 +159,7 @@ impl Response {
         self.theme_changed |= other.theme_changed;
         self.font_changed |= other.font_changed;
         self.perf_changed |= other.perf_changed;
+        self.sync_changed |= other.sync_changed;
         self.focus = other.focus.or(self.focus);
         self.command = other.command.or(self.command);
     }
@@ -173,7 +185,9 @@ impl Explorer {
             neighbors_open: true,
             sec_appearance_open: true,
             sec_wallpaper_open: true,
+            sec_sync_open: true,
             sec_graph_open: true,
+            stats_open: true,
             copied_tag: None,
             help_open: false,
         }
@@ -257,15 +271,19 @@ impl Explorer {
         }
     }
 
-    pub fn reset_after_reload(&mut self) {
+    pub fn reset_after_reload(&mut self, graph: &Graph, conn: &Connection) {
         self.selected = None;
         self.active_cluster = None;
         self.details = None;
         self.history.clear();
         self.history_pos = None;
-        self.matches.clear();
-        self.match_mask.clear();
         self.expanded_messages.clear();
+        if self.search.trim().is_empty() {
+            self.matches.clear();
+            self.match_mask.clear();
+        } else {
+            self.update_matches(graph, conn);
+        }
     }
 
     /// Layered Escape dismissal: help popover -> search query -> selected card -> topic/time filters.
@@ -342,6 +360,11 @@ impl Explorer {
         let before_theme = input.settings.theme;
         let before_font = input.settings.font;
         let before_perf = input.settings.performance_mode;
+        let before_sync = (
+            input.settings.browser_sync_enabled,
+            input.settings.browser_sync_auto_capture,
+            input.settings.browser_sync_port,
+        );
         let date_fmt = input.settings.date_format;
         let corner = area.min + Vec2::new(MARGIN, MARGIN);
         let bottom_pad = if input.live { BOTTOM_CLEARANCE } else { MARGIN };
@@ -356,11 +379,15 @@ impl Explorer {
                 .show(&ctx, |ui| {
                     palette.pill().show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if !status.starts_with("Error:") {
+                            let is_err = status.starts_with("Error:");
+                            let is_done = status.starts_with("Up to date") || status.starts_with("Synced ");
+                            if !is_err && !is_done {
                                 ui.spinner();
                             }
-                            let col = if status.starts_with("Error:") {
+                            let col = if is_err {
                                 Color32::from_rgb(225, 105, 98)
+                            } else if is_done {
+                                palette.teal
                             } else {
                                 palette.ink
                             };
@@ -532,10 +559,13 @@ impl Explorer {
                 });
         }
 
-        // Top-center studio bar: optically centered, crisp uniform 26pt height, zero bottom UI.
+        // Top-center studio bar: optically centered, crisp uniform 26pt height.
         if input.panel_open || !input.live {
             self.top_studio_bar(&ctx, &mut input, &mut response);
         }
+
+        // Bottom-right semi-transparent Insights HUD card (auto-hides while conversation card is open).
+        self.insights_panel(&ctx, &input, bottom_pad, &mut picked);
 
         if before_edges != base_edge_inputs(input.settings) {
             response.base_edges_changed = true;
@@ -557,6 +587,15 @@ impl Explorer {
         }
         if before_perf != input.settings.performance_mode {
             response.perf_changed = true;
+        }
+        if before_sync
+            != (
+                input.settings.browser_sync_enabled,
+                input.settings.browser_sync_auto_capture,
+                input.settings.browser_sync_port,
+            )
+        {
+            response.sync_changed = true;
         }
         if let Some(i) = picked {
             self.select(Some(i));
@@ -626,7 +665,7 @@ impl Explorer {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(palette.surface_elevated)
-                    .stroke(Stroke::new(1.0, palette.line))
+                    .stroke(Stroke::NONE)
                     .corner_radius(19)
                     .inner_margin(Margin::symmetric(6, 5))
                     .shadow(palette.pill().shadow)
@@ -778,6 +817,256 @@ impl Explorer {
         }
     }
 
+    /// Semi-transparent smoked-glass Insights card anchored in the bottom-right corner.
+    /// Smoothly hides while the right-side conversation card is open and collapses cleanly on click.
+    fn insights_panel(&mut self, ctx: &egui::Context, input: &Input, bottom_pad: f32, picked: &mut Option<usize>) {
+        let area = input.area;
+        let palette = input.palette;
+        let ins = &input.graph.insights;
+        let date_fmt = input.settings.date_format;
+
+        let wants_visible = input.settings.show_stats
+            && ins.total_chats > 0
+            && self.selected.is_none()
+            && area.height() >= 340.0
+            && (!input.panel_open || area.width() >= 640.0);
+        let vis_t = anim_bool(ctx, Id::new("insights-hud-vis"), wants_visible, 0.20);
+        if vis_t <= 0.01 {
+            return;
+        }
+
+        let card_id = Id::new("brain-insights-hud");
+        let open_t = anim_bool(ctx, card_id.with("open"), self.stats_open, 0.22);
+        let slide_y = 14.0 * (1.0 - vis_t);
+        let anchor = Pos2::new(area.max.x - MARGIN, area.max.y - bottom_pad + slide_y);
+
+        egui::Area::new(card_id)
+            .order(egui::Order::Middle)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(anchor)
+            .interactable(wants_visible)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(vis_t);
+                palette.glass_card().show(ui, |ui| {
+                    ui.set_width(STATS_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+
+                    // Clickable header row: INSIGHTS eyebrow + chat count + rotating chevron.
+                    let hdr_w = ui.available_width();
+                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(Vec2::new(hdr_w, 20.0), Sense::click());
+                    let hdr_hov = hdr_resp.hovered();
+                    let hdr_tip = if self.stats_open { "Collapse insights" } else { "Expand insights" };
+                    if hdr_resp.on_hover_text(hdr_tip).clicked() {
+                        self.stats_open = !self.stats_open;
+                    }
+                    let hov_t = anim_bool(ctx, card_id.with("hdr-hov"), hdr_hov, 0.13);
+                    let p = ui.painter();
+                    if hov_t > 0.01 {
+                        p.rect_filled(
+                            hdr_rect.expand2(Vec2::new(4.0, 1.5)),
+                            6.0,
+                            lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t),
+                        );
+                    }
+                    let cy = hdr_rect.center().y;
+                    let title_g = p.layout_no_wrap("INSIGHTS".to_owned(), FontId::monospace(9.8), palette.amber);
+                    p.galley(Pos2::new(hdr_rect.left(), cy - title_g.size().y * 0.5), title_g, palette.amber);
+
+                    // Rotating chevron: down when expanded, pointing up when collapsed (since anchored at bottom).
+                    let chev_c = Pos2::new(hdr_rect.right() - 7.0, cy);
+                    let angle = std::f32::consts::PI * (1.0 - open_t);
+                    let (sin_a, cos_a) = angle.sin_cos();
+                    let rot = |v: Vec2| {
+                        Pos2::new(chev_c.x + v.x * cos_a - v.y * sin_a, chev_c.y + v.x * sin_a + v.y * cos_a)
+                    };
+                    let chev_col = lerp_color(palette.ink_muted, palette.ink, hov_t.max(open_t * 0.35));
+                    let st = Stroke::new(1.4, chev_col);
+                    p.line_segment([rot(Vec2::new(-3.5, -1.6)), rot(Vec2::new(0.0, 2.0))], st);
+                    p.line_segment([rot(Vec2::new(0.0, 2.0)), rot(Vec2::new(3.5, -1.6))], st);
+
+                    let count_str = format!("{} CHATS", format_with_commas(ins.total_chats as u64));
+                    let count_g = p.layout_no_wrap(count_str, FontId::monospace(9.4), palette.ink_faint);
+                    p.galley(
+                        Pos2::new(hdr_rect.right() - 20.0 - count_g.size().x, cy - count_g.size().y * 0.5),
+                        count_g,
+                        palette.ink_faint,
+                    );
+
+                    if open_t <= 0.002 {
+                        return;
+                    }
+
+                    // Hairline divider fading with expansion.
+                    let div_col = lerp_color(Color32::TRANSPARENT, palette.line, open_t);
+                    let (div, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0 * open_t), Sense::hover());
+                    ui.painter().line_segment(
+                        [Pos2::new(div.left(), div.center().y), Pos2::new(div.right(), div.center().y)],
+                        Stroke::new(1.0, div_col),
+                    );
+                    ui.add_space(2.0 * open_t);
+
+                    let mut render_rows = |ui: &mut egui::Ui| {
+                        if ins.dated_chats > 0 && ins.span_days > 0 {
+                            let avg_str = if ins.avg_chats_per_day >= 10.0 {
+                                format!("{:.1} / d", ins.avg_chats_per_day)
+                            } else {
+                                format!("{:.2} / d", ins.avg_chats_per_day)
+                            };
+                            let tip = format!(
+                                "{:.2} chats/day across {} days ({:.1}/day on active days)",
+                                ins.avg_chats_per_day,
+                                format_with_commas(ins.span_days),
+                                ins.avg_chats_per_active_day
+                            );
+                            insight_row(ui, "Avg chats / day", &avg_str, Some(palette.teal), false, palette)
+                                .on_hover_text(tip);
+
+                            let pct = (ins.active_days as f64 / ins.span_days as f64) * 100.0;
+                            let active_str = format!("{}d · {:.0}%", format_with_commas(ins.active_days), pct);
+                            let active_tip = match (ins.first_day_unix, ins.last_day_unix) {
+                                (Some(lo), Some(hi)) => format!(
+                                    "Chatted on {} of {} days ({} → {})",
+                                    format_with_commas(ins.active_days),
+                                    format_with_commas(ins.span_days),
+                                    super::format_date(lo, date_fmt),
+                                    super::format_date(hi, date_fmt),
+                                ),
+                                _ => format!("{} active days", format_with_commas(ins.active_days)),
+                            };
+                            insight_row(ui, "Active days", &active_str, None, false, palette).on_hover_text(active_tip);
+
+                            if ins.longest_streak_days > 0 {
+                                let streak_str = if ins.longest_streak_days == 1 {
+                                    "1 day".to_owned()
+                                } else {
+                                    format!("{} days", format_with_commas(ins.longest_streak_days))
+                                };
+                                let streak_tip = match ins.longest_streak_range {
+                                    Some((lo, hi)) => format!(
+                                        "Longest daily streak: {} → {}",
+                                        super::format_date(lo, date_fmt),
+                                        super::format_date(hi, date_fmt)
+                                    ),
+                                    None => "Longest consecutive run of active days".to_owned(),
+                                };
+                                insight_row(ui, "Longest streak", &streak_str, None, false, palette)
+                                    .on_hover_text(streak_tip);
+                            }
+
+                            if let Some((day_ts, cnt)) = ins.busiest_day {
+                                let day_fmt = super::format_date(day_ts, date_fmt);
+                                let busy_str = format!("{cnt} · {day_fmt}");
+                                let busy_tip = format!("Peak single day: {cnt} chats started on {day_fmt}");
+                                insight_row(ui, "Busiest day", &busy_str, None, false, palette).on_hover_text(busy_tip);
+                            }
+
+                            if let Some((hour, cnt, share)) = ins.peak_hour {
+                                let next_h = (hour + 1) % 24;
+                                let hour_str = format!("{hour:02}:00 · {:.0}%", share * 100.0);
+                                let hour_tip = format!(
+                                    "{} — {} chats between {hour:02}:00 and {next_h:02}:00 (local time)",
+                                    insights::chronotype(hour),
+                                    format_with_commas(u64::from(cnt))
+                                );
+                                insight_row(ui, "Peak hour", &hour_str, None, false, palette).on_hover_text(hour_tip);
+                            }
+
+                            if let Some((wd, cnt, share)) = ins.peak_weekday {
+                                let wd_str = format!("{} · {:.0}%", insights::weekday_short(wd), share * 100.0);
+                                let wd_tip = format!(
+                                    "{} is your most active weekday ({} chats)",
+                                    insights::weekday_full(wd),
+                                    format_with_commas(u64::from(cnt))
+                                );
+                                insight_row(ui, "Peak weekday", &wd_str, None, false, palette).on_hover_text(wd_tip);
+                            }
+                        }
+
+                        if ins.total_messages > 0 {
+                            let msg_str =
+                                format!("{} · {:.1}/chat", format_compact(ins.total_messages), ins.avg_msgs_per_chat);
+                            let assistant = ins.total_messages.saturating_sub(ins.user_messages);
+                            let msg_tip = format!(
+                                "{} total messages ({} you · {} assistant)",
+                                format_with_commas(ins.total_messages),
+                                format_with_commas(ins.user_messages),
+                                format_with_commas(assistant)
+                            );
+                            insight_row(ui, "Messages", &msg_str, None, false, palette).on_hover_text(msg_tip);
+                        }
+
+                        if ins.est_words > 0 {
+                            let words_str = format!("~{}", format_compact(ins.est_words));
+                            let novels = ins.est_words as f64 / 80_000.0;
+                            let words_tip = if novels >= 0.5 {
+                                format!(
+                                    "~{} words written by you · ≈ {:.1} full novels total",
+                                    format_compact(ins.est_user_words),
+                                    novels
+                                )
+                            } else {
+                                format!("~{} words written by you", format_compact(ins.est_user_words))
+                            };
+                            insight_row(ui, "Est. words", &words_str, None, false, palette).on_hover_text(words_tip);
+                        }
+
+                        if let Some((node_idx, first_ts)) = ins.first_chat {
+                            let date_str = super::format_date(first_ts, date_fmt);
+                            let resp = insight_row(ui, "First chat", &date_str, Some(palette.teal), true, palette)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!("Click to jump to your very first chat ({date_str})"));
+                            if resp.clicked() {
+                                *picked = Some(node_idx);
+                            }
+                        }
+
+                        if let Some((node_idx, cnt)) = ins.longest_chat {
+                            let val = format!("{} msgs", format_with_commas(cnt));
+                            let resp = insight_row(ui, "Longest chat", &val, Some(palette.amber), true, palette)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!("Click to jump to longest conversation ({} messages)", format_with_commas(cnt)));
+                            if resp.clicked() {
+                                *picked = Some(node_idx);
+                            }
+                        }
+
+                        if let Some((node_idx, deg)) = ins.top_hub {
+                            let val = format!("{} links", format_with_commas(deg as u64));
+                            let resp = insight_row(ui, "Most connected", &val, Some(palette.teal), true, palette)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!(
+                                    "Click to jump to top semantic hub (avg {:.1} links/chat)",
+                                    ins.avg_links_per_chat
+                                ));
+                            if resp.clicked() {
+                                *picked = Some(node_idx);
+                            }
+                        }
+                    };
+
+                    let h_id = card_id.with("measured-h");
+                    if open_t >= 0.998 {
+                        let start_y = ui.cursor().top();
+                        render_rows(ui);
+                        let measured = (ui.cursor().top() - start_y).max(1.0);
+                        ctx.data_mut(|d| d.insert_temp(h_id, measured));
+                    } else {
+                        let full_h: f32 = ctx.data(|d| d.get_temp(h_id)).unwrap_or(200.0);
+                        let cur_h = (full_h * open_t).max(1.0);
+                        let (clip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cur_h), Sense::hover());
+                        let content_rect = Rect::from_min_size(
+                            Pos2::new(clip_rect.left(), clip_rect.top()),
+                            Vec2::new(clip_rect.width(), full_h + 12.0),
+                        );
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+                        child.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
+                        child.multiply_opacity(open_t);
+                        render_rows(&mut child);
+                    }
+                });
+            });
+    }
+
     fn map_tab(&mut self, ui: &mut egui::Ui, input: &mut Input, response: &mut Response) {
         let palette = input.palette;
 
@@ -906,6 +1195,45 @@ impl Explorer {
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
+        let sync_busy = input.sync_status.refreshing || input.import_status.is_some();
+        ui.horizontal(|ui| {
+            let sync_label = if input.sync_status.refreshing { "Refreshing…" } else { "Refresh chats" };
+            let sync_accent = if input.sync_status.extension_connected {
+                Some(palette.teal)
+            } else {
+                None
+            };
+            let tip = if input.sync_status.extension_connected {
+                "Pull new & edited chats from your open ChatGPT tab now"
+            } else {
+                "Request new & edited chats from the browser extension (requires an open chatgpt.com tab)"
+            };
+            if ui
+                .add_enabled_ui(!sync_busy, |ui| {
+                    bordered_action_btn(ui, sync_label, sync_accent, palette).on_hover_text(tip)
+                })
+                .inner
+                .clicked()
+            {
+                response.command = Some(Command::RefreshBrowserSync);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mode_tag = if !input.settings.browser_sync_enabled {
+                    "SYNC OFF"
+                } else if input.settings.browser_sync_auto_capture {
+                    "AUTO"
+                } else {
+                    "MANUAL"
+                };
+                let mode_col = if input.sync_status.extension_connected {
+                    palette.teal
+                } else {
+                    palette.ink_faint
+                };
+                ui.label(RichText::new(mode_tag).font(FontId::monospace(9.4)).color(mode_col));
+            });
+        });
+        ui.add_space(3.0);
         ui.label(
             RichText::new("Drop conversations.json or export folder to update.")
                 .color(palette.ink_faint)
@@ -1169,22 +1497,9 @@ impl Explorer {
                             for (idx, message) in messages.iter().enumerate() {
                                 let is_user = message.role == "user";
                                 let bg = if is_user { palette.user_bubble } else { palette.assistant_bubble };
-                                let border = if is_user {
-                                    Stroke::new(
-                                        1.0,
-                                        Color32::from_rgba_unmultiplied(
-                                            palette.teal.r(),
-                                            palette.teal.g(),
-                                            palette.teal.b(),
-                                            65,
-                                        ),
-                                    )
-                                } else {
-                                    Stroke::new(1.0, palette.line)
-                                };
                                 Frame::new()
                                     .fill(bg)
-                                    .stroke(border)
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(10)
                                     .inner_margin(Margin::symmetric(11, 8))
                                     .show(ui, |ui| {
@@ -1434,8 +1749,7 @@ fn collapsed_launcher_pill(ui: &mut egui::Ui, count: &str, palette: Palette) -> 
     let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.14);
     let p = ui.painter();
     let fill = lerp_color(palette.surface_elevated, palette.hovered, hov_t);
-    let border = lerp_color(palette.line, palette.line_strong, hov_t);
-    p.rect(rect, h * 0.5, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    p.rect_filled(rect, h * 0.5, fill);
     let cy = rect.center().y;
     let mark_rect = Rect::from_center_size(Pos2::new(rect.left() + 18.0, cy), Vec2::splat(15.0));
     paint_brand_mark(p, mark_rect, palette);
@@ -1598,6 +1912,62 @@ fn aligned_list_row(
     let clipped = ellipsize(p, title, &title_font, max_title_w);
     let title_g = p.layout_no_wrap(clipped, title_font, title_col);
     p.galley(Pos2::new(left_x, cy - title_g.size().y * 0.5 - 0.3), title_g, title_col);
+
+    resp
+}
+
+/// Compact, optically aligned key-value row for the semi-transparent bottom-right Insights HUD.
+fn insight_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    accent: Option<Color32>,
+    clickable: bool,
+    palette: Palette,
+) -> egui::Response {
+    let w = ui.available_width();
+    let h = 19.5;
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.12);
+    let p = ui.painter();
+
+    if hov_t > 0.01 {
+        let hover_fill = if clickable { palette.hovered } else { palette.subtle };
+        p.rect_filled(
+            rect.expand2(Vec2::new(4.0, 0.0)),
+            5.5,
+            lerp_color(Color32::TRANSPARENT, hover_fill, hov_t),
+        );
+    }
+
+    let cy = rect.center().y;
+    let label_col = lerp_color(palette.ink_muted, palette.ink, hov_t * 0.85);
+    let label_g = p.layout_no_wrap(label.to_owned(), FontId::proportional(11.4), label_col);
+    p.galley(Pos2::new(rect.left(), cy - label_g.size().y * 0.5 - 0.3), label_g, label_col);
+
+    let val_base = accent.unwrap_or(palette.ink);
+    let val_col = if accent.is_some() {
+        val_base
+    } else {
+        lerp_color(palette.ink, palette.teal, hov_t * 0.25)
+    };
+    let val_g = p.layout_no_wrap(value.to_owned(), FontId::monospace(10.3), val_col);
+    let arrow_space = if clickable { 11.0 } else { 0.0 };
+    let val_x = rect.right() - arrow_space - val_g.size().x;
+    p.galley(Pos2::new(val_x, cy - val_g.size().y * 0.5), val_g, val_col);
+
+    if clickable {
+        let ax = rect.right() - 7.5;
+        let nudge = hov_t * 1.1;
+        let a0 = Pos2::new(ax, cy + 2.6);
+        let a1 = Pos2::new(ax + 5.2 + nudge, cy - 2.6 - nudge);
+        let arrow_col = lerp_color(palette.ink_faint, val_base, 0.45 + 0.55 * hov_t);
+        let st = Stroke::new(1.2, arrow_col);
+        p.line_segment([a0, a1], st);
+        p.line_segment([Pos2::new(a1.x - 3.2, a1.y), a1], st);
+        p.line_segment([a1, Pos2::new(a1.x, a1.y + 3.2)], st);
+    }
 
     resp
 }
@@ -1955,7 +2325,7 @@ fn color_legend_strip(
 ) {
     Frame::new()
         .fill(palette.extreme_bg)
-        .stroke(Stroke::new(1.0, palette.line))
+        .stroke(Stroke::NONE)
         .corner_radius(9)
         .inner_margin(Margin::symmetric(9, 7))
         .show(ui, |ui| {
@@ -2081,7 +2451,7 @@ fn render_message_body(
             let copied = is_copied(&code_key);
             Frame::new()
                 .fill(palette.extreme_bg)
-                .stroke(Stroke::new(1.0, palette.line))
+                .stroke(Stroke::NONE)
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(9, 7))
                 .show(ui, |ui| {
@@ -2228,7 +2598,7 @@ fn settings_card(
 
     Frame::new()
         .fill(card_fill)
-        .stroke(Stroke::new(1.0, palette.line))
+        .stroke(Stroke::NONE)
         .corner_radius(11)
         .inner_margin(Margin::symmetric(11, 9))
         .show(ui, |ui| {
@@ -2417,6 +2787,8 @@ impl Explorer {
                     ui.add_space(2.0);
                     studio_toggle(ui, "Titles when zoomed in", &mut settings.labels, palette);
                     studio_toggle(ui, "Floating topic badges", &mut settings.cluster_labels, palette);
+                    studio_toggle(ui, "Bottom-right insights panel", &mut settings.show_stats, palette)
+                        .on_hover_text("Semi-transparent statistics card in the bottom-right corner");
                     studio_toggle(ui, "Traveling filament sparks", &mut settings.pulses, palette);
                     studio_toggle(ui, "Connection highlight wave", &mut settings.hover_highlight_anim, palette)
                         .on_hover_text("Animate highlights traveling along edge trajectories on hover/unhover");
@@ -2492,6 +2864,111 @@ impl Explorer {
                 });
 
                 ui.add_space(4.0);
+                let sync_status = input.sync_status.clone();
+                let mut copied_sync_token = false;
+                let sync_token_copied = self.is_copied("sync-token");
+                settings_card(ui, "browser-sync", "BROWSER SYNC", &mut self.sec_sync_open, palette, |ui| {
+                    studio_toggle(ui, "Local sync server", &mut settings.browser_sync_enabled, palette)
+                        .on_hover_text("Listen on 127.0.0.1 for the Firefox Nightly / Brave companion extension");
+
+                    if settings.browser_sync_enabled {
+                        studio_toggle(ui, "Auto-capture chats", &mut settings.browser_sync_auto_capture, palette)
+                            .on_hover_text(
+                                "Automatically sync new & edited chats after a 25s quiet pause; turn off to sync only via Refresh",
+                            );
+                    }
+
+                    ui.add_space(2.0);
+                    let (dot_col, status_txt) = if let Some(err) = &sync_status.bind_error {
+                        (Color32::from_rgb(225, 105, 98), format!("Port error: {err}"))
+                    } else if sync_status.listening {
+                        let suffix = if sync_status.refreshing {
+                            " · Refreshing…".to_owned()
+                        } else if sync_status.pending_count > 0 {
+                            format!(" · {} queued", sync_status.pending_count)
+                        } else if sync_status.synced_session > 0 {
+                            format!(" · +{} synced", sync_status.synced_session)
+                        } else if sync_status.extension_connected {
+                            " · Connected".to_owned()
+                        } else {
+                            " · Listening".to_owned()
+                        };
+                        let col = if sync_status.extension_connected { palette.teal } else { palette.amber };
+                        (col, format!("127.0.0.1:{}{}", sync_status.port, suffix))
+                    } else {
+                        (palette.ink_faint, "Listener paused".to_owned())
+                    };
+                    ui.horizontal(|ui| {
+                        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 3.2, dot_col);
+                        ui.label(RichText::new(status_txt).font(FontId::monospace(10.0)).color(palette.ink_muted));
+                    });
+
+                    if let Some(summary) = &sync_status.last_sync_summary {
+                        ui.label(
+                            RichText::new(format!("Last sync: {summary}"))
+                                .font(FontId::monospace(9.6))
+                                .color(palette.teal),
+                        );
+                    }
+
+                    ui.add_space(3.0);
+                    let tok = settings.browser_sync_token.as_str();
+                    let masked = if tok.len() > 6 {
+                        format!("••••••••••••{}", &tok[tok.len() - 6..])
+                    } else {
+                        "••••••••".to_owned()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("TOKEN").font(FontId::monospace(9.4)).color(palette.ink_faint));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(masked).font(FontId::monospace(10.0)).color(palette.ink_muted));
+                        });
+                    });
+
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                        let refresh_label = if sync_status.refreshing { "Refreshing…" } else { "Refresh" };
+                        if ui
+                            .add_enabled_ui(!busy_job && !sync_status.refreshing, |ui| {
+                                bordered_action_btn(ui, refresh_label, Some(palette.teal), palette)
+                                    .on_hover_text("Gather new & edited chats from your browser now")
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            response.command = Some(Command::RefreshBrowserSync);
+                        }
+                        let copy_label = if sync_token_copied { "Copied" } else { "Copy token" };
+                        let copy_accent = Some(if sync_token_copied { palette.teal } else { palette.amber });
+                        if bordered_action_btn(ui, copy_label, copy_accent, palette)
+                            .on_hover_text("Copy bearer token to paste into the browser extension popup")
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(settings.browser_sync_token.clone());
+                            copied_sync_token = true;
+                        }
+                        if bordered_action_btn(ui, "Rotate", None, palette)
+                            .on_hover_text("Generate a new local sync token (requires re-pasting in extension)")
+                            .clicked()
+                        {
+                            response.command = Some(Command::RegenerateSyncToken);
+                        }
+                    });
+
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("Load extension/ in Firefox Nightly or Brave, then paste this token.")
+                            .color(palette.ink_faint)
+                            .small(),
+                    );
+                });
+                if copied_sync_token {
+                    self.mark_copied("sync-token");
+                }
+
+                ui.add_space(4.0);
                 settings_card(ui, "graph", "GRAPH", &mut self.sec_graph_open, palette, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
@@ -2509,6 +2986,10 @@ impl Explorer {
                             *settings = Settings {
                                 yaw: settings.yaw,
                                 pitch: settings.pitch,
+                                browser_sync_enabled: settings.browser_sync_enabled,
+                                browser_sync_auto_capture: settings.browser_sync_auto_capture,
+                                browser_sync_port: settings.browser_sync_port,
+                                browser_sync_token: settings.browser_sync_token.clone(),
                                 ..Settings::default_for_edges(input.graph.edges.len())
                             };
                         }

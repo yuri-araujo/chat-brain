@@ -4,6 +4,7 @@ mod graph;
 mod importer;
 mod renderer;
 mod settings;
+mod sync;
 mod ui;
 mod wallpaper;
 

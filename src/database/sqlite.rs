@@ -347,6 +347,17 @@ pub fn graph_is_stale(conn: &Connection) -> Result<bool> {
     )?)
 }
 
+/// True when any conversation still needs chunking or any segment still lacks an embedding vector.
+pub fn has_pending_embeddings(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM segments WHERE embedding IS NULL)
+             OR EXISTS (SELECT 1 FROM conversations c WHERE NOT EXISTS (
+                    SELECT 1 FROM segments s WHERE s.conversation_id = c.id))",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 pub struct SegmentVector {
     pub conversation_id: String,
     pub tokens: usize,
@@ -402,6 +413,42 @@ pub fn replace_graph(
     Ok(())
 }
 
+/// Incrementally updates edges touching `dirty_ids` and writes only newly computed positions,
+/// avoiding a full-table delete/re-insert of hundreds of thousands of unchanged edges.
+pub fn patch_graph(
+    conn: &mut Connection,
+    dirty_ids: &[&str],
+    edges: &[(&str, &str, f32)],
+    new_positions: &[(&str, [f64; 3])],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut del = tx.prepare("DELETE FROM edges WHERE source = ?1 OR target = ?1")?;
+        for &id in dirty_ids {
+            del.execute([id])?;
+        }
+        let mut insert =
+            tx.prepare("INSERT OR REPLACE INTO edges (source, target, similarity) VALUES (?1, ?2, ?3)")?;
+        for &(a, b, similarity) in edges {
+            let (source, target) = if a < b { (a, b) } else { (b, a) };
+            insert.execute(params![source, target, similarity])?;
+        }
+        let mut update = tx.prepare("UPDATE conversations SET x = ?2, y = ?3, z = ?4 WHERE id = ?1")?;
+        for &(id, [x, y, z]) in new_positions {
+            update.execute(params![id, x, y, z])?;
+        }
+    }
+    tx.execute("DELETE FROM meta WHERE key = 'graph_stale'", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Number of stored candidate edges.
+pub fn edge_count(conn: &Connection) -> Result<usize> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM edges", [], |row| row.get(0))?;
+    Ok(count.max(0) as usize)
+}
+
 pub struct NodeRow {
     pub id: String,
     pub title: String,
@@ -434,6 +481,58 @@ pub fn graph_edges(conn: &Connection) -> Result<Vec<(String, String, f32)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Aggregate numeric statistics across the `messages` table (reads counts/lengths only).
+#[derive(Clone, Debug, Default)]
+pub struct MessageAggregate {
+    pub total_messages: u64,
+    pub user_messages: u64,
+    pub total_chars: u64,
+    pub user_chars: u64,
+    /// `(conversation_id, message_count)` for the longest conversation.
+    pub longest_chat: Option<(String, u64)>,
+}
+
+pub fn message_aggregate(conn: &Connection) -> Result<MessageAggregate> {
+    let (total_messages, user_messages, total_chars, user_chars): (i64, i64, i64, i64) = conn.query_row(
+        "SELECT
+             COUNT(*),
+             COALESCE(SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(LENGTH(text)), 0),
+             COALESCE(SUM(CASE WHEN role = 'user' THEN LENGTH(text) ELSE 0 END), 0)
+         FROM messages",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let longest_chat: Option<(String, u64)> = conn
+        .query_row(
+            "SELECT conversation_id, COUNT(*) AS cnt
+             FROM messages
+             GROUP BY conversation_id
+             ORDER BY cnt DESC
+             LIMIT 1",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64)),
+        )
+        .optional()?;
+    Ok(MessageAggregate {
+        total_messages: total_messages.max(0) as u64,
+        user_messages: user_messages.max(0) as u64,
+        total_chars: total_chars.max(0) as u64,
+        user_chars: user_chars.max(0) as u64,
+        longest_chat,
+    })
+}
+
+/// Current local timezone offset from UTC in seconds (e.g. `-10800` for UTC-3).
+pub fn local_utc_offset_secs(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT CAST(ROUND((julianday('now', 'localtime') - julianday('now')) * 86400.0) AS INTEGER)",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
 /// Interface preferences live in `meta` under a `ui.` prefix.
 pub fn ui_setting(conn: &Connection, name: &str) -> Result<Option<String>> {
     Ok(conn
@@ -448,6 +547,24 @@ pub fn set_ui_setting(conn: &Connection, name: &str, value: &str) -> Result<()> 
         [name, value],
     )?;
     Ok(())
+}
+
+/// Returns stored `update_time` for each id in `ids` that already exists in SQLite.
+pub fn conversation_update_times(conn: &Connection, ids: &[String]) -> Result<HashMap<String, f64>> {
+    let mut stmt = conn.prepare_cached("SELECT update_time FROM conversations WHERE id = ?1")?;
+    let mut out = HashMap::with_capacity(ids.len());
+    for id in ids {
+        if let Some(ts) = stmt.query_row([id], |row| row.get::<_, f64>(0)).optional()? {
+            out.insert(id.clone(), ts);
+        }
+    }
+    Ok(out)
+}
+
+/// Total number of conversations stored in SQLite.
+pub fn conversation_count(conn: &Connection) -> Result<usize> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?;
+    Ok(count.max(0) as usize)
 }
 
 #[cfg(test)]
@@ -481,5 +598,14 @@ mod tests {
         assert!(special.is_empty());
         let punct_only = search_conversations(&conn, "--- ++ ### ___", 10).unwrap();
         assert!(punct_only.is_empty());
+
+        let agg = message_aggregate(&conn).unwrap();
+        assert_eq!(agg.total_messages, 1);
+        assert_eq!(agg.user_messages, 1);
+        assert_eq!(agg.longest_chat, Some(("c1".into(), 1)));
+        assert!(agg.total_chars > 0);
+        // Local UTC offset must be within valid timezone bounds (-14h..=+14h).
+        let offset = local_utc_offset_secs(&conn);
+        assert!((-14 * 3600..=14 * 3600).contains(&offset));
     }
 }

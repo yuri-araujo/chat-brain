@@ -37,6 +37,34 @@ pub fn parse_export<R: Read>(
     Ok(skipped)
 }
 
+/// Parses an in-memory JSON payload containing either a single ChatGPT conversation object,
+/// an array of conversation objects, or `{ "conversations": [...] }`.
+/// Returns `(conversations, missing_id_count)`.
+pub fn parse_conversations_slice(bytes: &[u8]) -> Result<(Vec<Conversation>, usize)> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Payload {
+        Wrapped { conversations: Vec<RawConversation> },
+        Many(Vec<RawConversation>),
+        One(RawConversation),
+    }
+
+    let raw_list = match serde_json::from_slice::<Payload>(bytes)? {
+        Payload::Wrapped { conversations } => conversations,
+        Payload::Many(list) => list,
+        Payload::One(one) => vec![one],
+    };
+    let mut conversations = Vec::with_capacity(raw_list.len());
+    let mut missing_id = 0;
+    for raw in raw_list {
+        match raw.into_conversation() {
+            Some(conv) => conversations.push(conv),
+            None => missing_id += 1,
+        }
+    }
+    Ok((conversations, missing_id))
+}
+
 struct ExportVisitor<F>(F);
 
 impl<'de, F: FnMut(Conversation) -> Result<()>> Visitor<'de> for ExportVisitor<F> {
@@ -281,5 +309,28 @@ mod tests {
         assert_eq!(skipped, 1);
         assert_eq!(convs.len(), 1);
         assert_eq!(convs[0].id, "c2");
+    }
+
+    #[test]
+    fn parses_single_array_and_wrapped_sync_payloads() {
+        let single = json!({
+            "conversation_id": "single-1",
+            "title": "Live chat",
+            "create_time": 10.0,
+            "update_time": 20.0,
+            "current_node": "new",
+            "mapping": branching_mapping()
+        });
+        let (convs, missing) = parse_conversations_slice(&serde_json::to_vec(&single).unwrap()).unwrap();
+        assert_eq!(missing, 0);
+        assert_eq!(convs.len(), 1);
+        assert_eq!(convs[0].id, "single-1");
+        assert_eq!(convs[0].title, "Live chat");
+
+        let wrapped = json!({ "conversations": [single] });
+        let (convs, missing) = parse_conversations_slice(&serde_json::to_vec(&wrapped).unwrap()).unwrap();
+        assert_eq!(missing, 0);
+        assert_eq!(convs.len(), 1);
+        assert_eq!(convs[0].id, "single-1");
     }
 }

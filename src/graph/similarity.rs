@@ -58,33 +58,51 @@ pub struct Edge {
     pub similarity: f32,
 }
 
+/// Computes the top [`NEIGHBORS`] candidate edges originating from conversation `i`.
+fn top_neighbors_for(nodes: &[ConversationVectors], i: usize) -> Vec<Edge> {
+    let node = &nodes[i];
+    let mut closest: Vec<(f32, usize)> = (0..nodes.len())
+        .filter(|&j| j != i)
+        .map(|j| (dot(&node.centroid, &nodes[j].centroid), j))
+        .collect();
+    if closest.len() > PREFILTER {
+        closest.select_nth_unstable_by(PREFILTER, |x, y| y.0.total_cmp(&x.0));
+        closest.truncate(PREFILTER);
+    }
+    let mut scored: Vec<(f32, usize)> = closest
+        .into_iter()
+        .map(|(mean, j)| {
+            let best = node.best_segment_match(&nodes[j]);
+            (MEAN_WEIGHT * mean + (1.0 - MEAN_WEIGHT) * best, j)
+        })
+        .collect();
+    scored.sort_unstable_by(|x, y| y.0.total_cmp(&x.0));
+    scored.truncate(NEIGHBORS);
+    scored
+        .into_iter()
+        .map(|(similarity, j)| Edge { a: i.min(j), b: i.max(j), similarity })
+        .collect()
+}
+
 /// Union of every conversation's top [`NEIGHBORS`], deduplicated and sorted by `(a, b)`.
 /// Scores are symmetric, so a pair chosen from both ends carries the same similarity.
 pub fn candidate_edges(nodes: &[ConversationVectors]) -> Vec<Edge> {
     let mut edges: Vec<Edge> = (0..nodes.len())
         .into_par_iter()
-        .flat_map_iter(|i| {
-            let node = &nodes[i];
-            let mut closest: Vec<(f32, usize)> = (0..nodes.len())
-                .filter(|&j| j != i)
-                .map(|j| (dot(&node.centroid, &nodes[j].centroid), j))
-                .collect();
-            if closest.len() > PREFILTER {
-                closest.select_nth_unstable_by(PREFILTER, |x, y| y.0.total_cmp(&x.0));
-                closest.truncate(PREFILTER);
-            }
-            let mut scored: Vec<(f32, usize)> = closest
-                .into_iter()
-                .map(|(mean, j)| {
-                    let best = node.best_segment_match(&nodes[j]);
-                    (MEAN_WEIGHT * mean + (1.0 - MEAN_WEIGHT) * best, j)
-                })
-                .collect();
-            scored.sort_unstable_by(|x, y| y.0.total_cmp(&x.0));
-            scored.truncate(NEIGHBORS);
-            scored.into_iter().map(move |(similarity, j)| Edge { a: i.min(j), b: i.max(j), similarity })
-        })
+        .flat_map_iter(|i| top_neighbors_for(nodes, i))
         .collect();
+    edges.sort_unstable_by_key(|e| (e.a, e.b));
+    edges.dedup_by_key(|e| (e.a, e.b));
+    edges
+}
+
+/// Incremental `O(targets.len() * N)` candidate edge selection for only the changed/new `targets`.
+pub fn candidate_edges_for(nodes: &[ConversationVectors], targets: &[usize]) -> Vec<Edge> {
+    let mut edges: Vec<Edge> = if targets.len() <= 1 {
+        targets.iter().flat_map(|&i| top_neighbors_for(nodes, i)).collect()
+    } else {
+        targets.par_iter().flat_map_iter(|&i| top_neighbors_for(nodes, i)).collect()
+    };
     edges.sort_unstable_by_key(|e| (e.a, e.b));
     edges.dedup_by_key(|e| (e.a, e.b));
     edges

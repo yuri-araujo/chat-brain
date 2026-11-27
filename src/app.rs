@@ -17,9 +17,11 @@ use winit::window::{Window, WindowId};
 use crate::database::sqlite;
 use crate::graph::{self, Graph};
 use crate::importer;
+use crate::importer::parser::Conversation;
 use crate::renderer::gpu::{DEPTH_FORMAT, Globals, Gpu, GraphRenderer};
 use crate::renderer::{self, Bounds, Camera, Highlight, Scene, SceneCache, ThemeColors, wrap_angle};
 use crate::settings::{BackdropStyle, ColorMode, DEFAULT_PITCH, Settings};
+use crate::sync::{SyncServer, SyncState};
 use crate::ui::explorer::{self, Command, Explorer};
 use crate::ui::overlay::Overlay;
 use crate::ui::theme::{self, Palette};
@@ -43,6 +45,8 @@ const THEME_EASE: f32 = 0.085;
 const REST: Duration = Duration::from_millis(80);
 const KEY_TURN: f32 = std::f32::consts::PI / 12.0;
 const POWER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const SYNC_DEBOUNCE: Duration = Duration::from_millis(900);
+const SYNC_MAX_COALESCE: usize = 15;
 
 pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf, wallpaper: bool) -> Result<()> {
     let settings = Settings::load(&conn, graph.edges.len())?;
@@ -63,6 +67,33 @@ pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf,
     };
     let event_loop = builder.build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = event_loop.create_proxy();
+    let sync_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = proxy.send_event(());
+    });
+    let sync_state = Arc::new(SyncState::new(
+        settings.browser_sync_token.clone(),
+        graph.nodes.len(),
+        settings.browser_sync_auto_capture,
+    ));
+    let (sync_tx, sync_rx) = std::sync::mpsc::channel();
+    let (sync_server, sync_bind_error) = if settings.browser_sync_enabled {
+        match SyncServer::start(
+            settings.browser_sync_port,
+            db_path.clone(),
+            sync_state.clone(),
+            sync_tx.clone(),
+            sync_wake.clone(),
+        ) {
+            Ok(srv) => (Some(srv), None),
+            Err(err) => {
+                eprintln!("browser sync server unavailable: {err:#}");
+                (None, Some(err.to_string()))
+            }
+        }
+    } else {
+        (None, None)
+    };
     let mut app = App {
         shared: Shared {
             bounds: Bounds::of(&graph.positions()),
@@ -80,6 +111,14 @@ pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf,
             wallpaper_shortcut: None,
             import_job: None,
             import_error: None,
+            sync_state,
+            sync_tx,
+            sync_rx,
+            sync_server,
+            sync_bind_error,
+            sync_wake,
+            pending_sync: Vec::new(),
+            last_sync_received: None,
             started_at: Instant::now(),
         },
         view: None,
@@ -87,14 +126,21 @@ pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf,
         #[cfg(windows)]
         wallpaper,
     };
+    if sqlite::has_pending_embeddings(&app.shared.conn).unwrap_or(false) {
+        app.shared.start_pending_embed();
+    }
     event_loop.run_app(&mut app)?;
+    app.shared.sync_server = None;
     app.shared.persist()?;
     app.error.map_or(Ok(()), Err)
 }
 
 struct ImportJob {
     status: Arc<Mutex<String>>,
-    done: std::sync::mpsc::Receiver<Result<Graph>>,
+    done: std::sync::mpsc::Receiver<Result<Option<Graph>>>,
+    /// Only full imports and relayouts reset the camera framing; incremental browser syncs
+    /// keep the user's current view untouched.
+    refit_camera: bool,
 }
 
 /// State that outlives the window, which the wallpaper session may recreate.
@@ -112,6 +158,14 @@ struct Shared {
     wallpaper_shortcut: Option<&'static str>,
     import_job: Option<ImportJob>,
     import_error: Option<(String, Instant)>,
+    sync_state: Arc<SyncState>,
+    sync_tx: std::sync::mpsc::Sender<Vec<Conversation>>,
+    sync_rx: std::sync::mpsc::Receiver<Vec<Conversation>>,
+    sync_server: Option<SyncServer>,
+    sync_bind_error: Option<String>,
+    sync_wake: Arc<dyn Fn() + Send + Sync>,
+    pending_sync: Vec<Conversation>,
+    last_sync_received: Option<Instant>,
     started_at: Instant,
 }
 
@@ -125,10 +179,51 @@ impl Shared {
     }
 
     fn reload_graph(&mut self, graph: Graph) {
+        self.sync_state.set_conversation_count(graph.nodes.len());
         self.positions = graph.positions();
         self.bounds = Bounds::of(&self.positions);
         self.graph = graph;
-        self.explorer.reset_after_reload();
+        self.explorer.reset_after_reload(&self.graph, &self.conn);
+    }
+
+    fn reconcile_sync_server(&mut self) {
+        self.sync_state.set_token(self.settings.browser_sync_token.clone());
+        self.sync_state.set_auto_capture(self.settings.browser_sync_auto_capture);
+        if self.settings.browser_sync_enabled {
+            let needs_restart = self.sync_server.as_ref().is_none_or(|s| s.port() != self.settings.browser_sync_port);
+            if needs_restart {
+                self.sync_server = None;
+                match SyncServer::start(
+                    self.settings.browser_sync_port,
+                    self.db_path.clone(),
+                    self.sync_state.clone(),
+                    self.sync_tx.clone(),
+                    self.sync_wake.clone(),
+                ) {
+                    Ok(srv) => {
+                        self.sync_server = Some(srv);
+                        self.sync_bind_error = None;
+                    }
+                    Err(err) => {
+                        eprintln!("browser sync server unavailable: {err:#}");
+                        self.sync_bind_error = Some(err.to_string());
+                    }
+                }
+            }
+        } else {
+            self.sync_server = None;
+            self.sync_bind_error = None;
+        }
+    }
+
+    fn request_browser_refresh(&mut self, limit: usize) {
+        if !self.settings.browser_sync_enabled {
+            self.settings.browser_sync_enabled = true;
+            self.reconcile_sync_server();
+        }
+        if self.sync_server.is_some() {
+            self.sync_state.request_refresh(limit);
+        }
     }
 
     fn start_import(&mut self, export_path: PathBuf) {
@@ -136,13 +231,14 @@ impl Shared {
             return;
         }
         self.import_error = None;
+        self.sync_state.set_busy(true);
         let db_path = self.db_path.clone();
         let model_dir = self.model_dir.clone();
         let status = Arc::new(Mutex::new("Parsing export…".to_owned()));
         let status_bg = status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let result = (|| -> Result<Graph> {
+            let result = (|| -> Result<Option<Graph>> {
                 let mut conn = sqlite::open(&db_path)?;
                 let stats = importer::import_with_progress(&mut conn, &export_path, |done, total, name| {
                     *status_bg.lock().unwrap_or_else(|e| e.into_inner()) = if total > 1 {
@@ -164,11 +260,109 @@ impl Shared {
                         "Computing 3D semantic layout…".to_owned();
                     graph::rebuild(&mut conn)?;
                 }
-                Graph::load(&conn)
+                Ok(Some(Graph::load(&conn)?))
             })();
             let _ = tx.send(result);
         });
-        self.import_job = Some(ImportJob { status, done: rx });
+        self.import_job = Some(ImportJob { status, done: rx, refit_camera: true });
+    }
+
+    fn start_sync_batch(&mut self, batch: Vec<Conversation>) {
+        if self.import_job.is_some() || batch.is_empty() {
+            return;
+        }
+        self.import_error = None;
+        self.sync_state.set_busy(true);
+        let db_path = self.db_path.clone();
+        let model_dir = self.model_dir.clone();
+        let sync_state = self.sync_state.clone();
+        let count = batch.len();
+        let label = if count == 1 {
+            "Syncing 1 conversation from browser…".to_owned()
+        } else {
+            format!("Syncing {count} conversations from browser…")
+        };
+        let status = Arc::new(Mutex::new(label));
+        let status_bg = status.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Option<Graph>> {
+                let mut conn = sqlite::open(&db_path)?;
+                let (stats, changed_ids) = importer::upsert_conversations(&mut conn, &batch)?;
+                let changed = stats.inserted + stats.updated;
+                let has_pending = sqlite::has_pending_embeddings(&conn)?;
+                if changed == 0 && !has_pending {
+                    let total = sqlite::conversation_count(&conn).unwrap_or(0);
+                    sync_state.set_conversation_count(total);
+                    return Ok(None);
+                }
+                *status_bg.lock().unwrap_or_else(|e| e.into_inner()) = if changed > 0 {
+                    format!(
+                        "Browser sync: {} new, {} updated — embedding…",
+                        stats.inserted, stats.updated
+                    )
+                } else {
+                    "Finishing pending embeddings…".to_owned()
+                };
+                importer::embed_pending(&mut conn, &model_dir, |done, total| {
+                    *status_bg.lock().unwrap_or_else(|e| e.into_inner()) =
+                        format!("Browser sync: embedding {done}/{total}…");
+                })?;
+                if sqlite::graph_is_stale(&conn)? {
+                    *status_bg.lock().unwrap_or_else(|e| e.into_inner()) =
+                        "Browser sync: updating 3D map…".to_owned();
+                    graph::update_incremental(&mut conn, &changed_ids)?;
+                }
+                let summary = match (stats.inserted, stats.updated) {
+                    (0, 0) => "Resumed pending chats".to_owned(),
+                    (i, 0) => format!("+{i} new"),
+                    (0, u) => format!("{u} updated"),
+                    (i, u) => format!("+{i} new, {u} updated"),
+                };
+                sync_state.record_sync_result(changed, summary);
+                let graph = Graph::load(&conn)?;
+                sync_state.set_conversation_count(graph.nodes.len());
+                Ok(Some(graph))
+            })();
+            let _ = tx.send(result);
+        });
+        self.import_job = Some(ImportJob { status, done: rx, refit_camera: false });
+    }
+
+    fn start_pending_embed(&mut self) {
+        if self.import_job.is_some() {
+            return;
+        }
+        self.import_error = None;
+        self.sync_state.set_busy(true);
+        let db_path = self.db_path.clone();
+        let model_dir = self.model_dir.clone();
+        let sync_state = self.sync_state.clone();
+        let status = Arc::new(Mutex::new("Finishing pending embeddings…".to_owned()));
+        let status_bg = status.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Option<Graph>> {
+                let mut conn = sqlite::open(&db_path)?;
+                let embed_stats = importer::embed_pending(&mut conn, &model_dir, |done, total| {
+                    *status_bg.lock().unwrap_or_else(|e| e.into_inner()) =
+                        format!("Embedding pending segments: {done}/{total}…");
+                })?;
+                if sqlite::graph_is_stale(&conn)? {
+                    *status_bg.lock().unwrap_or_else(|e| e.into_inner()) =
+                        "Placing synced chats on 3D map…".to_owned();
+                    graph::update_incremental(&mut conn, &[])?;
+                }
+                let graph = Graph::load(&conn)?;
+                sync_state.set_conversation_count(graph.nodes.len());
+                if embed_stats.embedded_segments > 0 {
+                    sync_state.record_sync_result(0, format!("Placed {} pending segments", embed_stats.embedded_segments));
+                }
+                Ok(Some(graph))
+            })();
+            let _ = tx.send(result);
+        });
+        self.import_job = Some(ImportJob { status, done: rx, refit_camera: false });
     }
 
     fn start_relayout(&mut self) {
@@ -176,18 +370,19 @@ impl Shared {
             return;
         }
         self.import_error = None;
+        self.sync_state.set_busy(true);
         let db_path = self.db_path.clone();
         let status = Arc::new(Mutex::new("Recomputing 3D layout…".to_owned()));
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let result = (|| -> Result<Graph> {
+            let result = (|| -> Result<Option<Graph>> {
                 let mut conn = sqlite::open(&db_path)?;
                 graph::relayout(&mut conn)?;
-                Graph::load(&conn)
+                Ok(Some(Graph::load(&conn)?))
             })();
             let _ = tx.send(result);
         });
-        self.import_job = Some(ImportJob { status, done: rx });
+        self.import_job = Some(ImportJob { status, done: rx, refit_camera: true });
     }
 }
 
@@ -518,33 +713,63 @@ impl App {
     }
 
     fn poll_import(&mut self) {
+        // Drain any newly synced conversations from the browser extension into a coalesced queue.
+        let mut received_any = false;
+        while let Ok(batch) = self.shared.sync_rx.try_recv() {
+            for conv in batch {
+                if let Some(existing) = self.shared.pending_sync.iter_mut().find(|c| c.id == conv.id) {
+                    *existing = conv;
+                } else {
+                    self.shared.pending_sync.push(conv);
+                }
+                received_any = true;
+            }
+        }
+        if received_any {
+            self.shared.last_sync_received = Some(Instant::now());
+            self.shared.sync_state.set_pending_count(self.shared.pending_sync.len());
+            if let Some(view) = &self.view {
+                view.window.request_redraw();
+            }
+        }
+
         let finished = if let Some(job) = &self.shared.import_job {
             match job.done.try_recv() {
-                Ok(res) => Some(res),
+                Ok(res) => Some((res, job.refit_camera)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     if let Some(view) = &self.view {
                         view.window.request_redraw();
                     }
                     None
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!("import worker stopped"))),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some((Err(anyhow::anyhow!("import worker stopped")), false))
+                }
             }
         } else {
             None
         };
-        if let Some(result) = finished {
+        if let Some((result, refit_camera)) = finished {
             self.shared.import_job = None;
+            self.shared.sync_state.set_busy(false);
             match result {
-                Ok(graph) => {
+                Ok(Some(graph)) => {
                     self.shared.reload_graph(graph);
                     if let Some(view) = self.view.as_mut() {
                         view.scene_cache = None;
                         view.scene = None;
                         view.scene_dirty = true;
                         view.base_edges_dirty = true;
-                        for i in 0..view.panes.len() {
-                            view.refit(i, &self.shared);
+                        if refit_camera {
+                            for i in 0..view.panes.len() {
+                                view.refit(i, &self.shared);
+                            }
                         }
+                        view.window.request_redraw();
+                    }
+                }
+                Ok(None) => {
+                    if let Some(view) = &self.view {
                         view.window.request_redraw();
                     }
                 }
@@ -554,6 +779,21 @@ impl App {
                     if let Some(view) = &self.view {
                         view.window.request_redraw();
                     }
+                }
+            }
+        }
+
+        // Launch a coalesced browser sync batch once idle and debounced.
+        if self.shared.import_job.is_none() && !self.shared.pending_sync.is_empty() {
+            let ready = self.shared.pending_sync.len() >= SYNC_MAX_COALESCE
+                || self.shared.last_sync_received.is_none_or(|at| at.elapsed() >= SYNC_DEBOUNCE);
+            if ready {
+                let batch = std::mem::take(&mut self.shared.pending_sync);
+                self.shared.last_sync_received = None;
+                self.shared.sync_state.set_pending_count(0);
+                self.shared.start_sync_batch(batch);
+                if let Some(view) = &self.view {
+                    view.window.request_redraw();
                 }
             }
         }
@@ -679,6 +919,15 @@ impl ApplicationHandler for App {
                             Some(Command::OpenPanel) => view.set_panel(true, shared, wallpaper),
                             Some(Command::HidePanel) => view.set_panel(false, shared, wallpaper),
                             Some(Command::Relayout) => shared.start_relayout(),
+                            Some(Command::RegenerateSyncToken) => {
+                                shared.settings.browser_sync_token = crate::settings::generate_sync_token();
+                                shared.reconcile_sync_server();
+                                view.window.request_redraw();
+                            }
+                            Some(Command::RefreshBrowserSync) => {
+                                shared.request_browser_refresh(30);
+                                view.window.request_redraw();
+                            }
                             _ => {}
                         }
                         if !view.busy() {
@@ -904,6 +1153,10 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        self.poll_import();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_import();
         #[cfg(windows)]
@@ -946,6 +1199,23 @@ impl ApplicationHandler for App {
         }
         if self.shared.import_job.is_some() {
             let poll = Instant::now() + Duration::from_millis(120);
+            deadline = Some(deadline.map_or(poll, |at| at.min(poll)));
+        } else if !self.shared.pending_sync.is_empty()
+            && let Some(at) = self.shared.last_sync_received
+        {
+            let ready_at = at + SYNC_DEBOUNCE;
+            deadline = Some(deadline.map_or(ready_at, |d| d.min(ready_at)));
+        } else if self
+            .shared
+            .sync_state
+            .snapshot(
+                self.shared.sync_server.is_some(),
+                self.shared.settings.browser_sync_port,
+                self.shared.sync_bind_error.clone(),
+            )
+            .refreshing
+        {
+            let poll = Instant::now() + Duration::from_millis(250);
             deadline = Some(deadline.map_or(poll, |at| at.min(poll)));
         }
         #[cfg(windows)]
@@ -1306,7 +1576,12 @@ impl View {
                     pane.motion.zoom_anchor = pane.middle();
                 }
             }
-            Command::OpenPanel | Command::HidePanel | Command::Relayout | Command::Quit => {}
+            Command::OpenPanel
+            | Command::HidePanel
+            | Command::Relayout
+            | Command::RegenerateSyncToken
+            | Command::RefreshBrowserSync
+            | Command::Quit => {}
         }
         self.window.request_redraw();
     }
@@ -1704,11 +1979,17 @@ impl View {
         {
             shared.import_error = None;
         }
+        let sync_status = shared.sync_state.snapshot(
+            shared.sync_server.is_some(),
+            shared.settings.browser_sync_port,
+            shared.sync_bind_error.clone(),
+        );
         let import_status_str = shared
             .import_job
             .as_ref()
             .map(|j| j.status.lock().unwrap_or_else(|e| e.into_inner()).clone())
-            .or_else(|| shared.import_error.as_ref().map(|(msg, _)| msg.clone()));
+            .or_else(|| shared.import_error.as_ref().map(|(msg, _)| msg.clone()))
+            .or_else(|| sync_status.client_status.clone());
         let mut ui_response = explorer::Response::default();
         let panels_open = self.panels_visible();
         let top_bar_open = panels_open || self.mode != Mode::Live;
@@ -1757,6 +2038,7 @@ impl View {
                 launcher: self.mode == Mode::Window || self.cursor.is_some(),
                 area,
                 import_status: import_status_str.as_deref(),
+                sync_status: sync_status.clone(),
             };
             ui_response.merge(explorer.show(ui, input));
         });
@@ -1775,6 +2057,10 @@ impl View {
             if shared.settings.performance_mode {
                 self.stop_all_animations();
             }
+            self.window.request_redraw();
+        }
+        if ui_response.sync_changed {
+            shared.reconcile_sync_server();
             self.window.request_redraw();
         }
         let pane_index = self.active.min(self.panes.len() - 1);

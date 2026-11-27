@@ -43,7 +43,8 @@ fn spread(n: usize) -> f64 {
 pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
     let n = fixed.len();
     let movable: Vec<bool> = fixed.iter().map(Option::is_none).collect();
-    if !movable.contains(&true) {
+    let movable_indices: Vec<usize> = (0..n).filter(|&i| movable[i]).collect();
+    if movable_indices.is_empty() {
         return fixed.iter().map(|p| p.unwrap()).collect();
     }
 
@@ -53,8 +54,77 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
         mass[spring.b] += spring.weight;
     }
     let mut positions = initial_positions(fixed, springs);
-
     let radius = spread(n);
+
+    // Only springs touching at least one movable node can move any body.
+    let active_springs: Vec<Spring> = springs
+        .iter()
+        .filter(|s| movable[s.a] || movable[s.b])
+        .map(|s| Spring { a: s.a, b: s.b, weight: s.weight })
+        .collect();
+
+    // Fast incremental path: when a small batch of new nodes is added onto an already-pinned
+    // graph, build the Barnes-Hut octree of pinned nodes ONCE and compute exact pairwise repulsion
+    // among the few movable nodes. Avoids 400 full-graph octree rebuilds (~100x faster).
+    if movable_indices.len() <= 128 && movable_indices.len() < n {
+        let mut pinned_positions = Vec::with_capacity(n - movable_indices.len());
+        let mut pinned_mass = Vec::with_capacity(n - movable_indices.len());
+        for i in 0..n {
+            if !movable[i] {
+                pinned_positions.push(positions[i]);
+                pinned_mass.push(mass[i]);
+            }
+        }
+        let pinned_tree = Octree::build(&pinned_positions, &pinned_mass);
+        let mut forces = vec![[0.0; 3]; n];
+        for iteration in 0..ITERATIONS {
+            for &i in &movable_indices {
+                let p = positions[i];
+                let mi = mass[i];
+                let mut rep = pinned_tree.repulsion_at(p, mi, &pinned_positions, &pinned_mass);
+                let strength = REPULSION * mi;
+                for &j in &movable_indices {
+                    if j == i {
+                        continue;
+                    }
+                    let d = sub(p, positions[j]);
+                    let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 1e-9 * SPACING;
+                    let mj = mass[j];
+                    for k in 0..3 {
+                        rep[k] += d[k] * strength * mj / d2;
+                    }
+                }
+                let pull = GRAVITY * mi / length(p).max(1e-9);
+                forces[i] = [0, 1, 2].map(|k| rep[k] - p[k] * pull);
+            }
+            for &Spring { a, b, weight } in &active_springs {
+                let d = sub(positions[b], positions[a]);
+                if movable[a] {
+                    for k in 0..3 {
+                        forces[a][k] += weight * d[k];
+                    }
+                }
+                if movable[b] {
+                    for k in 0..3 {
+                        forces[b][k] -= weight * d[k];
+                    }
+                }
+            }
+            let max_step = 0.1 * radius * (1.0 - iteration as f64 / ITERATIONS as f64) + 1e-3 * SPACING;
+            for &i in &movable_indices {
+                let f = forces[i].map(|f| f / mass[i]);
+                let size = length(f);
+                if size > 0.0 {
+                    let scale = size.min(max_step) / size;
+                    for k in 0..3 {
+                        positions[i][k] += f[k] * scale;
+                    }
+                }
+            }
+        }
+        return positions;
+    }
+
     let mut forces = vec![[0.0; 3]; n];
     for iteration in 0..ITERATIONS {
         let tree = Octree::build(&positions, &mass);
@@ -64,7 +134,7 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
             let pull = GRAVITY * mass[i] / length(p).max(1e-9);
             *force = [0, 1, 2].map(|k| repulsion[k] - p[k] * pull);
         });
-        for &Spring { a, b, weight } in springs {
+        for &Spring { a, b, weight } in &active_springs {
             let d = sub(positions[b], positions[a]);
             for k in 0..3 {
                 forces[a][k] += weight * d[k];
@@ -74,7 +144,7 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
 
         // Linear cooling: large moves early to untangle, small ones late to settle.
         let max_step = 0.1 * radius * (1.0 - iteration as f64 / ITERATIONS as f64) + 1e-3 * SPACING;
-        for i in (0..n).filter(|&i| movable[i]) {
+        for &i in &movable_indices {
             let f = forces[i].map(|f| f / mass[i]);
             let size = length(f);
             if size > 0.0 {
@@ -225,8 +295,22 @@ impl Octree {
     }
 
     fn repulsion(&self, body: usize, positions: &[Point], mass: &[f64]) -> Point {
-        let p = positions[body];
-        let strength = REPULSION * mass[body];
+        self.repulsion_inner(Some(body), positions[body], mass[body], positions, mass)
+    }
+
+    fn repulsion_at(&self, p: Point, body_mass: f64, positions: &[Point], mass: &[f64]) -> Point {
+        self.repulsion_inner(None, p, body_mass, positions, mass)
+    }
+
+    fn repulsion_inner(
+        &self,
+        skip_body: Option<usize>,
+        p: Point,
+        body_mass: f64,
+        positions: &[Point],
+        mass: &[f64],
+    ) -> Point {
+        let strength = REPULSION * body_mass;
         let mut force = [0.0; 3];
         let mut push = |d: Point, m: f64| {
             // |F| = strength * m / |d| along the unit vector, i.e. d * strength * m / |d|².
@@ -245,7 +329,7 @@ impl Octree {
             if cell.children == [NO_CHILD; 8] {
                 for &other in &self.order[cell.bodies.0 as usize..cell.bodies.1 as usize] {
                     let other = other as usize;
-                    if other != body {
+                    if Some(other) != skip_body {
                         push(sub(p, positions[other]), mass[other]);
                     }
                 }

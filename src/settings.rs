@@ -10,6 +10,8 @@ use crate::database::sqlite;
 pub const DEFAULT_PITCH: f32 = 0.35;
 /// Stops short of straight up or down, where turning around the vertical axis degenerates.
 pub const MAX_PITCH: f32 = 1.45;
+/// Default loopback TCP port for the companion browser extension sync listener.
+pub const DEFAULT_SYNC_PORT: u16 = 47832;
 const KEY: &str = "settings";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -41,6 +43,9 @@ pub struct Settings {
     pub labels: bool,
     /// Draw floating topic labels over semantic clusters when zoomed out.
     pub cluster_labels: bool,
+    /// Show the semi-transparent bottom-right Insights statistics card.
+    #[serde(default = "default_true")]
+    pub show_stats: bool,
     /// Delicate traveling sparks along semantic filaments.
     pub pulses: bool,
     /// Animate connection highlights traveling smoothly along edges on hover/unhover.
@@ -66,6 +71,18 @@ pub struct Settings {
     pub pause_on_battery: bool,
     /// With desktop icons hidden, the wallpaper itself takes the mouse.
     pub desktop_interaction: bool,
+    /// Listen on `127.0.0.1` for the companion browser extension to sync new chats automatically.
+    #[serde(default = "default_true")]
+    pub browser_sync_enabled: bool,
+    /// Automatically capture new/edited chats from ChatGPT (turn off to sync only via Refresh).
+    #[serde(default = "default_true")]
+    pub browser_sync_auto_capture: bool,
+    /// Loopback TCP port for the browser extension sync server.
+    #[serde(default = "default_sync_port")]
+    pub browser_sync_port: u16,
+    /// Local bearer token shared between Chat Brain and the browser extension.
+    #[serde(default)]
+    pub browser_sync_token: String,
 }
 
 impl Default for Settings {
@@ -84,6 +101,7 @@ impl Default for Settings {
             backdrop: BackdropStyle::Orbs,
             labels: true,
             cluster_labels: true,
+            show_stats: true,
             pulses: true,
             hover_highlight_anim: true,
             performance_mode: false,
@@ -96,6 +114,10 @@ impl Default for Settings {
             pause_on_fullscreen: true,
             pause_on_battery: true,
             desktop_interaction: true,
+            browser_sync_enabled: true,
+            browser_sync_auto_capture: true,
+            browser_sync_port: DEFAULT_SYNC_PORT,
+            browser_sync_token: String::new(),
         }
     }
 }
@@ -451,6 +473,31 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sync_port() -> u16 {
+    DEFAULT_SYNC_PORT
+}
+
+/// Generates a 32-character lowercase hex bearer token (128 bits of entropy) using OS-seeded
+/// `RandomState` instances mixed through `blake3`.
+pub fn generate_sync_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut hasher = blake3::Hasher::new();
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    hasher.update(&nanos.to_le_bytes());
+    hasher.update(&std::process::id().to_le_bytes());
+    for i in 0u64..8 {
+        let mut s = RandomState::new().build_hasher();
+        s.write_u64(i);
+        hasher.update(&s.finish().to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let hex = digest.to_hex();
+    hex[..32].to_owned()
+}
+
 fn default_dark_theme() -> ThemePreset {
     ThemePreset::Obsidian
 }
@@ -484,15 +531,24 @@ impl Settings {
     }
 
     /// Saved settings, or smart defaults for a graph with `edge_count` candidate edges.
+    /// Ensures a persistent random `browser_sync_token` exists and is saved on first run.
     pub fn load(conn: &Connection, edge_count: usize) -> Result<Self> {
-        let Some(json) = sqlite::ui_setting(conn, KEY)? else {
-            return Ok(Self::default_for_edges(edge_count));
+        let mut settings = match sqlite::ui_setting(conn, KEY)? {
+            Some(json) => serde_json::from_str::<Self>(&json).unwrap_or_else(|error| {
+                eprintln!("ignoring unreadable saved settings: {error}");
+                Self::default_for_edges(edge_count)
+            }),
+            None => Self::default_for_edges(edge_count),
         };
-        Ok(serde_json::from_str::<Self>(&json).unwrap_or_else(|error| {
-            eprintln!("ignoring unreadable saved settings: {error}");
-            Self::default_for_edges(edge_count)
-        })
-        .sanitized())
+        let needs_token = settings.browser_sync_token.trim().len() < 16;
+        if needs_token {
+            settings.browser_sync_token = generate_sync_token();
+        }
+        settings = settings.sanitized();
+        if needs_token {
+            settings.save(conn)?;
+        }
+        Ok(settings)
     }
 
     pub fn save(&self, conn: &Connection) -> Result<()> {
@@ -508,6 +564,12 @@ impl Settings {
         self.pitch = finite_or(self.pitch, DEFAULT_PITCH).clamp(-MAX_PITCH, MAX_PITCH);
         self.spin_speed = finite_or(self.spin_speed, 2.0).clamp(0.2, 20.0);
         self.wallpaper_fps = self.wallpaper_fps.clamp(15, 60);
+        if self.browser_sync_port < 1024 {
+            self.browser_sync_port = DEFAULT_SYNC_PORT;
+        }
+        if self.browser_sync_token.trim().len() < 16 {
+            self.browser_sync_token = generate_sync_token();
+        }
         if !self.theme.is_light() {
             self.last_dark_theme = self.theme;
         } else {
