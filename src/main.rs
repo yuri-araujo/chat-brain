@@ -41,9 +41,9 @@ fn resolve_asset(rel: &str, check: impl Fn(&Path) -> bool) -> PathBuf {
 
 fn usage() -> &'static str {
     if cfg!(windows) {
-        "usage: chat-brain [--db <file>] [--model <dir>] [wallpaper | relayout | import <conversations.json>]"
+        "usage: chat-brain [--db <file>] [--model <dir>] [wallpaper | relayout | import <conversations.json | export-dir>]"
     } else {
-        "usage: chat-brain [--db <file>] [--model <dir>] [relayout | import <conversations.json>]"
+        "usage: chat-brain [--db <file>] [--model <dir>] [relayout | import <conversations.json | export-dir>]"
     }
 }
 
@@ -91,10 +91,24 @@ fn main() -> Result<()> {
 
     match action {
         Action::Import(export) => {
-            let stats = importer::import(&mut db, Path::new(&export))?;
+            let stats = importer::import_with_progress(&mut db, Path::new(&export), |done, total, name| {
+                if total > 1 {
+                    print!("\rparsing exports: {done}/{total} ({name})   ");
+                    let _ = std::io::stdout().flush();
+                }
+            })?;
+            if stats.files > 1 {
+                println!();
+            }
             println!(
-                "imported {export}: {} new, {} updated, {} unchanged, {} without text, {} without id",
-                stats.inserted, stats.updated, stats.unchanged, stats.empty, stats.missing_id
+                "imported {export} ({} {}): {} new, {} updated, {} unchanged, {} without text, {} without id",
+                stats.files,
+                if stats.files == 1 { "file" } else { "files" },
+                stats.inserted,
+                stats.updated,
+                stats.unchanged,
+                stats.empty,
+                stats.missing_id
             );
             let stats = importer::embed_pending(&mut db, &model_dir, |done, total| {
                 print!("\rembedding segments: {done}/{total}");

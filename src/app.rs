@@ -144,7 +144,13 @@ impl Shared {
         std::thread::spawn(move || {
             let result = (|| -> Result<Graph> {
                 let mut conn = sqlite::open(&db_path)?;
-                let stats = importer::import(&mut conn, &export_path)?;
+                let stats = importer::import_with_progress(&mut conn, &export_path, |done, total, name| {
+                    *status_bg.lock().unwrap_or_else(|e| e.into_inner()) = if total > 1 {
+                        format!("Parsing {done}/{total}: {name}…")
+                    } else {
+                        format!("Parsing {name}…")
+                    };
+                })?;
                 *status_bg.lock().unwrap_or_else(|e| e.into_inner()) = format!(
                     "Imported {} new, {} updated — embedding…",
                     stats.inserted, stats.updated
@@ -644,7 +650,7 @@ impl ApplicationHandler for App {
                 return;
             }
             WindowEvent::DroppedFile(path) => {
-                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                if path.is_dir() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
                     shared.start_import(path);
                     view.window.request_redraw();
                 }

@@ -887,7 +887,7 @@ impl Explorer {
         ui.separator();
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Drop conversations.json here to update live.")
+            RichText::new("Drop conversations.json or export folder to update.")
                 .color(palette.ink_faint)
                 .small(),
         );
