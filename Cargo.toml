@@ -1,0 +1,51 @@
+[package]
+name = "chat-brain"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Native Windows wallpaper visualizing ChatGPT history as a semantic graph"
+
+[dependencies]
+# Rendering and UI. egui 0.35 pins wgpu 29 / winit 0.30; keep these in lockstep.
+wgpu = "29"
+winit = "0.30"
+egui = "0.35"
+egui-wgpu = "0.35"
+egui-winit = "0.35"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+
+# Import pipeline.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ort = "=2.0.0-rc.15"
+ndarray = "0.17"
+# fancy-regex instead of onig: pure Rust, no C toolchain needed for the tokenizer.
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+rayon = "1"
+blake3 = "1"
+
+# Storage.
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+anyhow = "1"
+glam = { version = "0.34", features = ["bytemuck"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Power",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.dev.package."*"]
+# Embedding inference and layout are unusably slow unoptimized; keep our crate fast to rebuild.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

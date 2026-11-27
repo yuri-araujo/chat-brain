@@ -1,0 +1,497 @@
+//! User preferences, stored as one JSON value in the database's `meta` table.
+
+use anyhow::Result;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::database::sqlite;
+
+/// A slightly raised viewpoint shows the structure's depth better than a level one.
+pub const DEFAULT_PITCH: f32 = 0.35;
+/// Stops short of straight up or down, where turning around the vertical axis degenerates.
+pub const MAX_PITCH: f32 = 1.45;
+const KEY: &str = "settings";
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Fraction (`0.01..=1`) of candidate links shown, strongest first.
+    pub link_share: f32,
+    pub node_scale: f32,
+    pub link_brightness: f32,
+    pub color_mode: ColorMode,
+    pub theme: ThemePreset,
+    /// Most recently chosen dark theme, restored when toggling back from a light theme.
+    #[serde(default = "default_dark_theme")]
+    pub last_dark_theme: ThemePreset,
+    /// Most recently chosen light theme, restored when toggling back from a dark theme.
+    #[serde(default = "default_light_theme")]
+    pub last_light_theme: ThemePreset,
+    /// Interface typography family.
+    #[serde(default)]
+    pub font: FontPreset,
+    /// Date display format across lists, timeline, hover cards, and conversation headers.
+    #[serde(default)]
+    pub date_format: DateFormat,
+    /// Visual shape and shading style of conversation nodes.
+    pub node_style: NodeStyle,
+    /// Ambient backdrop style behind the 3D structure.
+    pub backdrop: BackdropStyle,
+    /// Draw conversation titles next to nodes once few enough are on screen.
+    pub labels: bool,
+    /// Draw floating topic labels over semantic clusters when zoomed out.
+    pub cluster_labels: bool,
+    /// Delicate traveling sparks along semantic filaments.
+    pub pulses: bool,
+    /// Viewing angle of the map in radians, shared by the explorer and the wallpaper:
+    /// turn around the vertical axis, and elevation above the horizon.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub display: Display,
+    /// Turn the wallpaper slowly.
+    pub spin: bool,
+    /// Degrees per second.
+    pub spin_speed: f32,
+    /// Target frame rate for animated wallpaper (`15..=60`).
+    pub wallpaper_fps: u32,
+    /// Pause wallpaper animations when a fullscreen app or game is active.
+    pub pause_on_fullscreen: bool,
+    /// Pause wallpaper animations while running on battery power.
+    pub pause_on_battery: bool,
+    /// With desktop icons hidden, the wallpaper itself takes the mouse.
+    pub desktop_interaction: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            link_share: 0.25,
+            node_scale: 1.0,
+            link_brightness: 1.0,
+            color_mode: ColorMode::Spectrum,
+            theme: ThemePreset::Obsidian,
+            last_dark_theme: ThemePreset::Obsidian,
+            last_light_theme: ThemePreset::Paper,
+            font: FontPreset::default(),
+            date_format: DateFormat::default(),
+            node_style: NodeStyle::Starlight,
+            backdrop: BackdropStyle::Orbs,
+            labels: true,
+            cluster_labels: true,
+            pulses: true,
+            yaw: 0.0,
+            pitch: DEFAULT_PITCH,
+            display: Display::Primary,
+            spin: false,
+            spin_speed: 2.0,
+            wallpaper_fps: 30,
+            pause_on_fullscreen: true,
+            pause_on_battery: true,
+            desktop_interaction: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum DateFormat {
+    /// `DD/MM/YYYY` (e.g. `27/11/2026`).
+    DmySlash,
+    /// `YYYY-MM-DD` ISO-8601 (e.g. `2026-11-27`).
+    #[default]
+    Iso,
+    /// `MM/DD/YYYY` (e.g. `11/27/2026`).
+    MdySlash,
+    /// `DD.MM.YYYY` (e.g. `27.11.2026`).
+    DmyDot,
+    /// `27 Nov 2026`.
+    ShortMonth,
+}
+
+impl DateFormat {
+    pub const ALL: [Self; 5] = [Self::DmySlash, Self::Iso, Self::MdySlash, Self::DmyDot, Self::ShortMonth];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DmySlash => "DD/MM/YYYY",
+            Self::Iso => "YYYY-MM-DD",
+            Self::MdySlash => "MM/DD/YYYY",
+            Self::DmyDot => "DD.MM.YYYY",
+            Self::ShortMonth => "DD MMM YYYY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum NodeStyle {
+    /// Incandescent star-points with crisp optical diffraction flares on hubs & focus.
+    Starlight,
+    /// Sharp faceted crystalline diamonds with beveled edges.
+    Diamond,
+    /// Precision hollow glass aperture rings with pinpoint inner spark.
+    Rings,
+    /// Luminous 3D-shaded glass orbs with specular glint and soft rim.
+    Orb,
+    /// Crisp 6-sided faceted hexagonal crystals.
+    Hexagon,
+    /// Sharp 4-pointed astroid pulsar stars with radiant heart.
+    Pulsar,
+    /// Architectural rounded superellipse tiles with crisp bevel.
+    Squircle,
+    /// Solid jewel core surrounded by a crisp floating orbit ring.
+    Halo,
+}
+
+impl NodeStyle {
+    pub const ALL: [Self; 8] = [
+        Self::Starlight,
+        Self::Diamond,
+        Self::Rings,
+        Self::Orb,
+        Self::Hexagon,
+        Self::Pulsar,
+        Self::Squircle,
+        Self::Halo,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Starlight => "Starlight",
+            Self::Diamond => "Crystals",
+            Self::Rings => "Aperture Rings",
+            Self::Orb => "Glass Orbs",
+            Self::Hexagon => "Hexagons",
+            Self::Pulsar => "Pulsar Stars",
+            Self::Squircle => "Squircles",
+            Self::Halo => "Orbital Halos",
+        }
+    }
+
+    pub fn shader_id(self) -> f32 {
+        match self {
+            Self::Starlight => 0.0,
+            Self::Diamond => 1.0,
+            Self::Rings => 2.0,
+            Self::Orb => 3.0,
+            Self::Hexagon => 4.0,
+            Self::Pulsar => 5.0,
+            Self::Squircle => 6.0,
+            Self::Halo => 7.0,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&s| s == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum BackdropStyle {
+    /// Stationary two-layer twinkling pinpoint starfield with subtle camera-orbit parallax.
+    Orbs,
+    /// Subtle analytical harmonic ribbons.
+    Ribbons,
+    /// Both the stationary starfield and faint harmonic ribbons.
+    Both,
+    /// Pure quiet studio gradient with dithering.
+    Minimal,
+}
+
+impl BackdropStyle {
+    pub const ALL: [Self; 4] = [Self::Orbs, Self::Ribbons, Self::Both, Self::Minimal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Orbs => "Starfield",
+            Self::Ribbons => "Harmonic Lines",
+            Self::Both => "Stars & Lines",
+            Self::Minimal => "Minimal",
+        }
+    }
+
+    pub fn shader_id(self) -> f32 {
+        match self {
+            Self::Minimal => 0.0,
+            Self::Orbs => 1.0,
+            Self::Ribbons => 2.0,
+            Self::Both => 3.0,
+        }
+    }
+
+    pub fn animates(self) -> bool {
+        !matches!(self, Self::Minimal)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum ColorMode {
+    /// Luminous dual-tone spectrum across the 3D manifold.
+    #[serde(alias = "Region")]
+    Spectrum,
+    /// High-clarity OKLCH jewel palette per detected semantic cluster.
+    Cluster,
+    /// Chronological gradient from earliest to newest conversations.
+    Age,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum FontPreset {
+    /// Inter — crisp, neutral geometric UI sans.
+    #[default]
+    Inter,
+    /// Geist — Vercel's precision modern sans-serif.
+    Geist,
+    /// Manrope — refined semi-geometric sans.
+    Manrope,
+    /// Nunito — soft, friendly rounded sans.
+    Nunito,
+    /// DM Sans — clean low-contrast geometric sans.
+    DmSans,
+    /// Satoshi — contemporary modernist grotesque.
+    Satoshi,
+    /// Fraunces — expressive soft-serif editorial face.
+    Fraunces,
+    /// Lora — contemporary calligraphic reading serif.
+    Lora,
+    /// Cormorant Garamond — classic high-contrast editorial serif.
+    CormorantGaramond,
+    /// JetBrains Mono — crisp developer monospace across the whole UI.
+    JetBrainsMono,
+    /// Maple Mono — rounded humanist coding monospace across the whole UI.
+    MapleMono,
+    /// IBM Plex Mono — crisp Swiss technical monospace across the whole UI.
+    IbmPlexMono,
+    /// Segoe UI — Windows native modern sans.
+    Modern,
+    /// Calibri — Windows soft humanist sans.
+    Humanist,
+    /// Georgia — Windows classic reading serif.
+    Editorial,
+}
+
+impl FontPreset {
+    pub const ALL: [Self; 15] = [
+        Self::Inter,
+        Self::Geist,
+        Self::Manrope,
+        Self::Nunito,
+        Self::DmSans,
+        Self::Satoshi,
+        Self::Fraunces,
+        Self::Lora,
+        Self::CormorantGaramond,
+        Self::JetBrainsMono,
+        Self::MapleMono,
+        Self::IbmPlexMono,
+        Self::Modern,
+        Self::Humanist,
+        Self::Editorial,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inter => "Inter",
+            Self::Geist => "Geist",
+            Self::Manrope => "Manrope",
+            Self::Nunito => "Nunito",
+            Self::DmSans => "DM Sans",
+            Self::Satoshi => "Satoshi",
+            Self::Fraunces => "Fraunces",
+            Self::Lora => "Lora",
+            Self::CormorantGaramond => "Cormorant Garamond",
+            Self::JetBrainsMono => "JetBrains Mono",
+            Self::MapleMono => "Maple Mono",
+            Self::IbmPlexMono => "IBM Plex Mono",
+            Self::Modern => "Segoe UI (System)",
+            Self::Humanist => "Calibri (System)",
+            Self::Editorial => "Georgia (System)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum ThemePreset {
+    // --- Dark themes ---
+    #[serde(alias = "Nebula")]
+    Obsidian,
+    CatppuccinMocha,
+    TokyoNight,
+    RosePine,
+    Nord,
+    GruvboxDark,
+    EverforestDark,
+    Kanagawa,
+    Dracula,
+    OneDarkPro,
+    MidnightBlue,
+    Abyss,
+    Bioluminescent,
+    Forest,
+    Crimson,
+    // --- Light themes ---
+    Paper,
+    CatppuccinLatte,
+    RosePineDawn,
+    EverforestLight,
+    SolarizedLight,
+    GruvboxLight,
+    SageGreen,
+    WarmMinimalism,
+    LavenderMist,
+    MutedTerracotta,
+    DustyPastels,
+    Mist,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 27] = [
+        // Dark
+        Self::Obsidian,
+        Self::CatppuccinMocha,
+        Self::TokyoNight,
+        Self::RosePine,
+        Self::Nord,
+        Self::GruvboxDark,
+        Self::EverforestDark,
+        Self::Kanagawa,
+        Self::Dracula,
+        Self::OneDarkPro,
+        Self::MidnightBlue,
+        Self::Abyss,
+        Self::Bioluminescent,
+        Self::Forest,
+        Self::Crimson,
+        // Light
+        Self::Paper,
+        Self::CatppuccinLatte,
+        Self::RosePineDawn,
+        Self::EverforestLight,
+        Self::SolarizedLight,
+        Self::GruvboxLight,
+        Self::SageGreen,
+        Self::WarmMinimalism,
+        Self::LavenderMist,
+        Self::MutedTerracotta,
+        Self::DustyPastels,
+        Self::Mist,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Obsidian => "Obsidian",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::TokyoNight => "Tokyo Night",
+            Self::RosePine => "Rosé Pine",
+            Self::Nord => "Nord",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::EverforestDark => "Everforest Dark",
+            Self::Kanagawa => "Kanagawa",
+            Self::Dracula => "Dracula",
+            Self::OneDarkPro => "One Dark Pro",
+            Self::MidnightBlue => "Midnight Blue",
+            Self::Abyss => "Abyss",
+            Self::Bioluminescent => "Bioluminescent",
+            Self::Forest => "Emerald Moss",
+            Self::Crimson => "Velvet Crimson",
+            Self::Paper => "Paper",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::RosePineDawn => "Rosé Pine Dawn",
+            Self::EverforestLight => "Everforest Light",
+            Self::SolarizedLight => "Solarized Light",
+            Self::GruvboxLight => "Gruvbox Light",
+            Self::SageGreen => "Sage Green",
+            Self::WarmMinimalism => "Warm Minimalism",
+            Self::LavenderMist => "Lavender Mist",
+            Self::MutedTerracotta => "Muted Terracotta",
+            Self::DustyPastels => "Dusty Pastels",
+            Self::Mist => "Mist",
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(
+            self,
+            Self::Paper
+                | Self::CatppuccinLatte
+                | Self::RosePineDawn
+                | Self::EverforestLight
+                | Self::SolarizedLight
+                | Self::GruvboxLight
+                | Self::SageGreen
+                | Self::WarmMinimalism
+                | Self::LavenderMist
+                | Self::MutedTerracotta
+                | Self::DustyPastels
+                | Self::Mist
+        )
+    }
+}
+
+/// Which monitors show the wallpaper.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Display {
+    Primary,
+    /// A full copy of the map on every monitor.
+    Each,
+    /// One map stretched across the bounding box of all monitors.
+    Span,
+    /// One monitor, by its system name; falls back to the primary when it is unplugged.
+    Monitor(String),
+}
+
+fn default_dark_theme() -> ThemePreset {
+    ThemePreset::Obsidian
+}
+
+fn default_light_theme() -> ThemePreset {
+    ThemePreset::Paper
+}
+
+impl Settings {
+    pub fn toggle_light_dark(&mut self) {
+        if self.theme.is_light() {
+            self.last_light_theme = self.theme;
+            self.theme = if self.last_dark_theme.is_light() { ThemePreset::Obsidian } else { self.last_dark_theme };
+        } else {
+            self.last_dark_theme = self.theme;
+            self.theme = if self.last_light_theme.is_light() { self.last_light_theme } else { ThemePreset::Paper };
+        }
+    }
+
+    /// Saved settings, or the defaults when none are stored or they no longer parse.
+    pub fn load(conn: &Connection) -> Result<Self> {
+        let Some(json) = sqlite::ui_setting(conn, KEY)? else { return Ok(Self::default()) };
+        Ok(serde_json::from_str::<Self>(&json).unwrap_or_else(|error| {
+            eprintln!("ignoring unreadable saved settings: {error}");
+            Self::default()
+        })
+        .sanitized())
+    }
+
+    pub fn save(&self, conn: &Connection) -> Result<()> {
+        sqlite::set_ui_setting(conn, KEY, &serde_json::to_string(self)?)
+    }
+
+    fn sanitized(mut self) -> Self {
+        let finite_or = |v: f32, default: f32| if v.is_finite() { v } else { default };
+        self.link_share = finite_or(self.link_share, 0.25).clamp(0.01, 1.0);
+        self.node_scale = finite_or(self.node_scale, 1.0).clamp(0.5, 2.5);
+        self.link_brightness = finite_or(self.link_brightness, 1.0).clamp(0.2, 2.5);
+        self.yaw = finite_or(self.yaw, 0.0);
+        self.pitch = finite_or(self.pitch, DEFAULT_PITCH).clamp(-MAX_PITCH, MAX_PITCH);
+        self.spin_speed = finite_or(self.spin_speed, 2.0).clamp(0.2, 20.0);
+        self.wallpaper_fps = self.wallpaper_fps.clamp(15, 60);
+        if !self.theme.is_light() {
+            self.last_dark_theme = self.theme;
+        } else {
+            self.last_light_theme = self.theme;
+            if self.last_dark_theme.is_light() {
+                self.last_dark_theme = ThemePreset::Obsidian;
+            }
+        }
+        if !self.last_light_theme.is_light() {
+            self.last_light_theme = ThemePreset::Paper;
+        }
+        self
+    }
+}

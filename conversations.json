@@ -1,0 +1,2602 @@
+[
+  {
+    "title": "Sourdough starter feeding schedule",
+    "create_time": 1736899200,
+    "update_time": 1736899278,
+    "mapping": {
+      "14a53747-d563-45ef-950d-98e0f6b00612": {
+        "id": "14a53747-d563-45ef-950d-98e0f6b00612",
+        "message": {
+          "id": "14a53747-d563-45ef-950d-98e0f6b00612",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1736899200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How often should I feed a mature sourdough starter kept at room temperature?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "46fd46b3-eaab-414d-bbb2-d86504ac43d8"
+        ]
+      },
+      "46fd46b3-eaab-414d-bbb2-d86504ac43d8": {
+        "id": "46fd46b3-eaab-414d-bbb2-d86504ac43d8",
+        "message": {
+          "id": "46fd46b3-eaab-414d-bbb2-d86504ac43d8",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1736899215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Feed a room-temperature starter once every 12 to 24 hours at a 1:2:2 or 1:5:5 ratio by weight of starter, water, and unbleached flour. If you only bake on weekends, keep it in the refrigerator and refresh it twice before mixing dough."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "14a53747-d563-45ef-950d-98e0f6b00612",
+        "children": [
+          "9abd525c-8e92-4361-b7ad-17e0b34b1269"
+        ]
+      },
+      "9abd525c-8e92-4361-b7ad-17e0b34b1269": {
+        "id": "9abd525c-8e92-4361-b7ad-17e0b34b1269",
+        "message": {
+          "id": "9abd525c-8e92-4361-b7ad-17e0b34b1269",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1736899260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How can I tell when the starter is at peak fermentation?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "46fd46b3-eaab-414d-bbb2-d86504ac43d8",
+        "children": [
+          "ce4a1b69-e445-4ef8-b4c1-6783b01c35d0"
+        ]
+      },
+      "ce4a1b69-e445-4ef8-b4c1-6783b01c35d0": {
+        "id": "ce4a1b69-e445-4ef8-b4c1-6783b01c35d0",
+        "message": {
+          "id": "ce4a1b69-e445-4ef8-b4c1-6783b01c35d0",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1736899278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Look for a domed top with even bubbles along the jar walls and roughly double to triple volume. Once the dome flattens or begins to sink slightly, acidity rises and leavening power starts tapering off."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "9abd525c-8e92-4361-b7ad-17e0b34b1269",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "ce4a1b69-e445-4ef8-b4c1-6783b01c35d0",
+    "plugin_ids": null,
+    "conversation_id": "da568812-7d01-478b-bddf-468f17d963cd",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Hydration ratios for crusty country loaves",
+    "create_time": 1737331200,
+    "update_time": 1737331278,
+    "mapping": {
+      "0557fa87-f00d-4a6e-ba8a-5e4fa5923412": {
+        "id": "0557fa87-f00d-4a6e-ba8a-5e4fa5923412",
+        "message": {
+          "id": "0557fa87-f00d-4a6e-ba8a-5e4fa5923412",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737331200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What hydration percentage works best for a rustic sourdough boule without turning too sticky?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "01031d8f-35bf-45f2-8c21-2aba332f988d"
+        ]
+      },
+      "01031d8f-35bf-45f2-8c21-2aba332f988d": {
+        "id": "01031d8f-35bf-45f2-8c21-2aba332f988d",
+        "message": {
+          "id": "01031d8f-35bf-45f2-8c21-2aba332f988d",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737331215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Around 70% to 75% hydration is the sweet spot for most bread flours. It gives enough steam for an open crumb and crisp blistered crust while staying manageable during coil folds and shaping."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "0557fa87-f00d-4a6e-ba8a-5e4fa5923412",
+        "children": [
+          "75bcc5e0-5de4-4f43-93e9-4869b25ee703"
+        ]
+      },
+      "75bcc5e0-5de4-4f43-93e9-4869b25ee703": {
+        "id": "75bcc5e0-5de4-4f43-93e9-4869b25ee703",
+        "message": {
+          "id": "75bcc5e0-5de4-4f43-93e9-4869b25ee703",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737331260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Does whole wheat flour change how much water the dough absorbs?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "01031d8f-35bf-45f2-8c21-2aba332f988d",
+        "children": [
+          "cc6fb06a-aa25-41b6-93e4-de14c83752ab"
+        ]
+      },
+      "cc6fb06a-aa25-41b6-93e4-de14c83752ab": {
+        "id": "cc6fb06a-aa25-41b6-93e4-de14c83752ab",
+        "message": {
+          "id": "cc6fb06a-aa25-41b6-93e4-de14c83752ab",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737331278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Yes, bran and germ absorb noticeably more water than white roller-milled flour. Adding 20% whole wheat usually lets you raise hydration by 3% to 5% without making the dough slack."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "75bcc5e0-5de4-4f43-93e9-4869b25ee703",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "cc6fb06a-aa25-41b6-93e4-de14c83752ab",
+    "plugin_ids": null,
+    "conversation_id": "4d5f6514-f30c-4013-9997-f54a77362f5d",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Why bread dough needs bulk fermentation",
+    "create_time": 1737763200,
+    "update_time": 1737763278,
+    "mapping": {
+      "e2f78739-3508-452b-bcff-05367a5feb56": {
+        "id": "e2f78739-3508-452b-bcff-05367a5feb56",
+        "message": {
+          "id": "e2f78739-3508-452b-bcff-05367a5feb56",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737763200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What actually happens inside bread dough during bulk fermentation before shaping?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "79764b30-884e-461b-a81a-d4335462129b"
+        ]
+      },
+      "79764b30-884e-461b-a81a-d4335462129b": {
+        "id": "79764b30-884e-461b-a81a-d4335462129b",
+        "message": {
+          "id": "79764b30-884e-461b-a81a-d4335462129b",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737763215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Yeast converts simple sugars into carbon dioxide and alcohol while lactic acid bacteria develop complex flavor and strengthen the gluten network. Proper bulk fermentation determines oven spring and crumb structure more than any other step."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "e2f78739-3508-452b-bcff-05367a5feb56",
+        "children": [
+          "65b537c8-3f17-45fb-8a4e-f2dd37d63358"
+        ]
+      },
+      "65b537c8-3f17-45fb-8a4e-f2dd37d63358": {
+        "id": "65b537c8-3f17-45fb-8a4e-f2dd37d63358",
+        "message": {
+          "id": "65b537c8-3f17-45fb-8a4e-f2dd37d63358",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737763260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Should I judge bulk fermentation by clock time or dough volume?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "79764b30-884e-461b-a81a-d4335462129b",
+        "children": [
+          "a15ab640-1485-41b8-8739-20266803b7a6"
+        ]
+      },
+      "a15ab640-1485-41b8-8739-20266803b7a6": {
+        "id": "a15ab640-1485-41b8-8739-20266803b7a6",
+        "message": {
+          "id": "a15ab640-1485-41b8-8739-20266803b7a6",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1737763278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Always judge by temperature and volume rather than a fixed timer. A 30% to 50% rise in a warm 25 C kitchen behaves very differently from the same hours at 19 C."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "65b537c8-3f17-45fb-8a4e-f2dd37d63358",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "a15ab640-1485-41b8-8739-20266803b7a6",
+    "plugin_ids": null,
+    "conversation_id": "9278bd8f-1894-4dd5-874d-a2cf7d8ad2be",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Shaping baguettes for an open crumb",
+    "create_time": 1738195200,
+    "update_time": 1738195278,
+    "mapping": {
+      "13e68149-91ba-444f-ae30-030b608b4121": {
+        "id": "13e68149-91ba-444f-ae30-030b608b4121",
+        "message": {
+          "id": "13e68149-91ba-444f-ae30-030b608b4121",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738195200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How do bakers build surface tension when shaping baguettes without degassing the dough?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "5415f07b-054e-4b1c-803e-65369e235af5"
+        ]
+      },
+      "5415f07b-054e-4b1c-803e-65369e235af5": {
+        "id": "5415f07b-054e-4b1c-803e-65369e235af5",
+        "message": {
+          "id": "5415f07b-054e-4b1c-803e-65369e235af5",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738195215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Preshape gently into loose cylinders, rest 20 minutes so gluten relaxes, then fold the top third down and roll with light heel pressure to seal the seam. Avoid heavy rolling that crushes the fermentation bubbles."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "13e68149-91ba-444f-ae30-030b608b4121",
+        "children": [
+          "6e4228d9-878c-4a05-95a7-b7fa6b28201f"
+        ]
+      },
+      "6e4228d9-878c-4a05-95a7-b7fa6b28201f": {
+        "id": "6e4228d9-878c-4a05-95a7-b7fa6b28201f",
+        "message": {
+          "id": "6e4228d9-878c-4a05-95a7-b7fa6b28201f",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738195260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What angle should I hold the lame when scoring baguettes?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "5415f07b-054e-4b1c-803e-65369e235af5",
+        "children": [
+          "a6318a93-b697-40dc-aedb-3a0d03fd5c42"
+        ]
+      },
+      "a6318a93-b697-40dc-aedb-3a0d03fd5c42": {
+        "id": "a6318a93-b697-40dc-aedb-3a0d03fd5c42",
+        "message": {
+          "id": "a6318a93-b697-40dc-aedb-3a0d03fd5c42",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738195278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Hold the blade nearly flat at a 30-degree angle and make overlapping vertical slashes down the center third so the ears bloom evenly along the length."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "6e4228d9-878c-4a05-95a7-b7fa6b28201f",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "a6318a93-b697-40dc-aedb-3a0d03fd5c42",
+    "plugin_ids": null,
+    "conversation_id": "3d92b6b5-d4f1-4513-a74d-3074c2a0d6c6",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Baking with Dutch ovens versus baking stones",
+    "create_time": 1738627200,
+    "update_time": 1738627278,
+    "mapping": {
+      "bd885dc3-46dd-4526-b715-68a255f9e7b1": {
+        "id": "bd885dc3-46dd-4526-b715-68a255f9e7b1",
+        "message": {
+          "id": "bd885dc3-46dd-4526-b715-68a255f9e7b1",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738627200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why does a preheated cast-iron Dutch oven produce better oven spring than an open baking stone?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "7dbdceae-a3d5-4b57-b5c0-c4d33da50fa1"
+        ]
+      },
+      "7dbdceae-a3d5-4b57-b5c0-c4d33da50fa1": {
+        "id": "7dbdceae-a3d5-4b57-b5c0-c4d33da50fa1",
+        "message": {
+          "id": "7dbdceae-a3d5-4b57-b5c0-c4d33da50fa1",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738627215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "A lidded Dutch oven traps moisture released by the dough during the first 20 minutes, keeping the crust elastic so the loaf expands fully before setting. On an open stone, you need a steam tray or lava rocks to mimic that humidity."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "bd885dc3-46dd-4526-b715-68a255f9e7b1",
+        "children": [
+          "d080e36e-820c-4dad-b555-9e1d83572997"
+        ]
+      },
+      "d080e36e-820c-4dad-b555-9e1d83572997": {
+        "id": "d080e36e-820c-4dad-b555-9e1d83572997",
+        "message": {
+          "id": "d080e36e-820c-4dad-b555-9e1d83572997",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738627260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "When should I take the lid off to brown the crust?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "7dbdceae-a3d5-4b57-b5c0-c4d33da50fa1",
+        "children": [
+          "98e14aaf-d496-4903-aab2-a4f2bb963b58"
+        ]
+      },
+      "98e14aaf-d496-4903-aab2-a4f2bb963b58": {
+        "id": "98e14aaf-d496-4903-aab2-a4f2bb963b58",
+        "message": {
+          "id": "98e14aaf-d496-4903-aab2-a4f2bb963b58",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1738627278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Remove the lid after 20 minutes at 245 C and drop the temperature to 220 C for another 20 to 25 minutes until the crust turns deep mahogany."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "d080e36e-820c-4dad-b555-9e1d83572997",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "98e14aaf-d496-4903-aab2-a4f2bb963b58",
+    "plugin_ids": null,
+    "conversation_id": "1c97ff2e-08b1-4145-8a42-b4a7974d2e22",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "How coral reefs build calcium carbonate skeletons",
+    "create_time": 1739059200,
+    "update_time": 1739059278,
+    "mapping": {
+      "b0b43a20-6b26-4d95-9fe1-be1303d0ebca": {
+        "id": "b0b43a20-6b26-4d95-9fe1-be1303d0ebca",
+        "message": {
+          "id": "b0b43a20-6b26-4d95-9fe1-be1303d0ebca",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739059200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How do tiny coral polyps construct massive reef structures over centuries?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "2b32e49a-e995-4164-b190-038ed9ced2ca"
+        ]
+      },
+      "2b32e49a-e995-4164-b190-038ed9ced2ca": {
+        "id": "2b32e49a-e995-4164-b190-038ed9ced2ca",
+        "message": {
+          "id": "2b32e49a-e995-4164-b190-038ed9ced2ca",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739059215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Stony coral polyps secrete calcium carbonate crystals underneath their soft tissue, forming cups called corallites. Symbiotic zooxanthellae algae inside the polyps supply photosynthetic energy that accelerates calcification."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "b0b43a20-6b26-4d95-9fe1-be1303d0ebca",
+        "children": [
+          "1de8d1c7-5d9d-474b-8a6c-281d4b074e34"
+        ]
+      },
+      "1de8d1c7-5d9d-474b-8a6c-281d4b074e34": {
+        "id": "1de8d1c7-5d9d-474b-8a6c-281d4b074e34",
+        "message": {
+          "id": "1de8d1c7-5d9d-474b-8a6c-281d4b074e34",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739059260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why does ocean acidification slow coral growth?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "2b32e49a-e995-4164-b190-038ed9ced2ca",
+        "children": [
+          "831bd3df-7683-42a8-8965-e0b4a9028020"
+        ]
+      },
+      "831bd3df-7683-42a8-8965-e0b4a9028020": {
+        "id": "831bd3df-7683-42a8-8965-e0b4a9028020",
+        "message": {
+          "id": "831bd3df-7683-42a8-8965-e0b4a9028020",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739059278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Higher dissolved carbon dioxide lowers seawater pH and reduces available carbonate ions, forcing corals to expend more metabolic energy to precipitate aragonite skeletons."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "1de8d1c7-5d9d-474b-8a6c-281d4b074e34",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "831bd3df-7683-42a8-8965-e0b4a9028020",
+    "plugin_ids": null,
+    "conversation_id": "dca0b86a-11e0-417a-9781-4ad445546579",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Bioluminescence in deep-sea anglerfish",
+    "create_time": 1739491200,
+    "update_time": 1739491278,
+    "mapping": {
+      "a45ac060-ed49-498c-9a7d-263b4422cacf": {
+        "id": "a45ac060-ed49-498c-9a7d-263b4422cacf",
+        "message": {
+          "id": "a45ac060-ed49-498c-9a7d-263b4422cacf",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739491200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How does the glowing lure on a deep-sea anglerfish actually produce light?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "1e6613ba-8da6-49f9-8733-27c46e502d3c"
+        ]
+      },
+      "1e6613ba-8da6-49f9-8733-27c46e502d3c": {
+        "id": "1e6613ba-8da6-49f9-8733-27c46e502d3c",
+        "message": {
+          "id": "1e6613ba-8da6-49f9-8733-27c46e502d3c",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739491215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "The esca at the tip of the anglerfish dorsal spine houses dense colonies of symbiotic bioluminescent bacteria. A chemical reaction between luciferin, luciferase, and oxygen emits cool blue-green light that travels far in dark water."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "a45ac060-ed49-498c-9a7d-263b4422cacf",
+        "children": [
+          "b3a93c27-9c30-4ef6-96c7-15dd5c18dad9"
+        ]
+      },
+      "b3a93c27-9c30-4ef6-96c7-15dd5c18dad9": {
+        "id": "b3a93c27-9c30-4ef6-96c7-15dd5c18dad9",
+        "message": {
+          "id": "b3a93c27-9c30-4ef6-96c7-15dd5c18dad9",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739491260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why is blue-green the dominant bioluminescent wavelength in the deep ocean?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "1e6613ba-8da6-49f9-8733-27c46e502d3c",
+        "children": [
+          "8b70ec5a-a750-45b0-a3ac-89af7365bbeb"
+        ]
+      },
+      "8b70ec5a-a750-45b0-a3ac-89af7365bbeb": {
+        "id": "8b70ec5a-a750-45b0-a3ac-89af7365bbeb",
+        "message": {
+          "id": "8b70ec5a-a750-45b0-a3ac-89af7365bbeb",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739491278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Blue wavelengths around 475 nm penetrate seawater with the least scattering and absorption, and most deep-sea visual pigments are tuned specifically to detect that narrow band."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "b3a93c27-9c30-4ef6-96c7-15dd5c18dad9",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "8b70ec5a-a750-45b0-a3ac-89af7365bbeb",
+    "plugin_ids": null,
+    "conversation_id": "981de5bc-18d3-4ff7-bd02-97cd354740c7",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Kelp forests and sea otter ecosystems",
+    "create_time": 1739923200,
+    "update_time": 1739923278,
+    "mapping": {
+      "ab966166-93b9-4c8d-bdd2-8b0dd0eb6d1c": {
+        "id": "ab966166-93b9-4c8d-bdd2-8b0dd0eb6d1c",
+        "message": {
+          "id": "ab966166-93b9-4c8d-bdd2-8b0dd0eb6d1c",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739923200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why are sea otters considered a keystone species in Pacific kelp forests?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "2241da56-49e8-49fd-80ec-8de663ad6c41"
+        ]
+      },
+      "2241da56-49e8-49fd-80ec-8de663ad6c41": {
+        "id": "2241da56-49e8-49fd-80ec-8de663ad6c41",
+        "message": {
+          "id": "2241da56-49e8-49fd-80ec-8de663ad6c41",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739923215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Sea otters eat large numbers of herbivorous sea urchins every day. Without otter predation, urchin populations explode and graze away kelp holdfasts, turning lush underwater forests into bare urchin barrens."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "ab966166-93b9-4c8d-bdd2-8b0dd0eb6d1c",
+        "children": [
+          "48506587-963e-4ff1-9e75-623788c84910"
+        ]
+      },
+      "48506587-963e-4ff1-9e75-623788c84910": {
+        "id": "48506587-963e-4ff1-9e75-623788c84910",
+        "message": {
+          "id": "48506587-963e-4ff1-9e75-623788c84910",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739923260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How fast can giant kelp grow when conditions are healthy?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "2241da56-49e8-49fd-80ec-8de663ad6c41",
+        "children": [
+          "007591aa-f1b3-4d70-a33e-ef2c62181882"
+        ]
+      },
+      "007591aa-f1b3-4d70-a33e-ef2c62181882": {
+        "id": "007591aa-f1b3-4d70-a33e-ef2c62181882",
+        "message": {
+          "id": "007591aa-f1b3-4d70-a33e-ef2c62181882",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1739923278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "In cool, nutrient-rich upwelling waters, giant kelp can grow up to 45 centimeters per day, rapidly rebuilding three-dimensional canopy habitat for fish and invertebrates."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "48506587-963e-4ff1-9e75-623788c84910",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "007591aa-f1b3-4d70-a33e-ef2c62181882",
+    "plugin_ids": null,
+    "conversation_id": "fe7184b1-2cd8-4733-9995-0a233ca1251e",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Ocean thermohaline circulation explained",
+    "create_time": 1740355200,
+    "update_time": 1740355278,
+    "mapping": {
+      "cc1e731d-cefb-4fcd-9e58-6d6ca8e2edde": {
+        "id": "cc1e731d-cefb-4fcd-9e58-6d6ca8e2edde",
+        "message": {
+          "id": "cc1e731d-cefb-4fcd-9e58-6d6ca8e2edde",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740355200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What drives the global deep-ocean conveyor belt known as thermohaline circulation?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "6ac578f1-fe42-46dd-a924-0edf7feafc79"
+        ]
+      },
+      "6ac578f1-fe42-46dd-a924-0edf7feafc79": {
+        "id": "6ac578f1-fe42-46dd-a924-0edf7feafc79",
+        "message": {
+          "id": "6ac578f1-fe42-46dd-a924-0edf7feafc79",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740355215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Differences in water temperature and salinity control seawater density. Near the poles, cold salty water becomes dense enough to sink to the abyssal plain and flow equatorward, drawing warmer surface currents poleward to replace it."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "cc1e731d-cefb-4fcd-9e58-6d6ca8e2edde",
+        "children": [
+          "3b79de41-8cc5-4b1d-9c49-1d336ed5b392"
+        ]
+      },
+      "3b79de41-8cc5-4b1d-9c49-1d336ed5b392": {
+        "id": "3b79de41-8cc5-4b1d-9c49-1d336ed5b392",
+        "message": {
+          "id": "3b79de41-8cc5-4b1d-9c49-1d336ed5b392",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740355260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How long does a parcel of water take to complete a full global circuit?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "6ac578f1-fe42-46dd-a924-0edf7feafc79",
+        "children": [
+          "935abf4e-dc3a-4d70-b394-2383094892af"
+        ]
+      },
+      "935abf4e-dc3a-4d70-b394-2383094892af": {
+        "id": "935abf4e-dc3a-4d70-b394-2383094892af",
+        "message": {
+          "id": "935abf4e-dc3a-4d70-b394-2383094892af",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740355278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Oceanographers estimate a complete loop through the Atlantic, Southern, Indian, and Pacific basins takes roughly 1,000 years."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "3b79de41-8cc5-4b1d-9c49-1d336ed5b392",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "935abf4e-dc3a-4d70-b394-2383094892af",
+    "plugin_ids": null,
+    "conversation_id": "a607827c-85c7-40a2-97fe-ea5eeffc44ad",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "How sea turtles navigate across oceans",
+    "create_time": 1740787200,
+    "update_time": 1740787278,
+    "mapping": {
+      "d1ad0049-6f4c-4390-ac3b-6aabe0b5d06b": {
+        "id": "d1ad0049-6f4c-4390-ac3b-6aabe0b5d06b",
+        "message": {
+          "id": "d1ad0049-6f4c-4390-ac3b-6aabe0b5d06b",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740787200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How do adult sea turtles find their way back to the exact beach where they hatched decades earlier?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "07ad027b-1400-47f7-bfa4-56e3442d3f9e"
+        ]
+      },
+      "07ad027b-1400-47f7-bfa4-56e3442d3f9e": {
+        "id": "07ad027b-1400-47f7-bfa4-56e3442d3f9e",
+        "message": {
+          "id": "07ad027b-1400-47f7-bfa4-56e3442d3f9e",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740787215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Sea turtles sense both the inclination angle and intensity of Earths geomagnetic field, effectively giving them a biological map of latitude and longitude across open ocean basins."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "d1ad0049-6f4c-4390-ac3b-6aabe0b5d06b",
+        "children": [
+          "12acc04d-e9d6-4a13-be80-956f2e74a4f0"
+        ]
+      },
+      "12acc04d-e9d6-4a13-be80-956f2e74a4f0": {
+        "id": "12acc04d-e9d6-4a13-be80-956f2e74a4f0",
+        "message": {
+          "id": "12acc04d-e9d6-4a13-be80-956f2e74a4f0",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740787260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What cues do they use once they get close to shore?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "07ad027b-1400-47f7-bfa4-56e3442d3f9e",
+        "children": [
+          "31111cba-9997-4907-b59e-ddf267be4105"
+        ]
+      },
+      "31111cba-9997-4907-b59e-ddf267be4105": {
+        "id": "31111cba-9997-4907-b59e-ddf267be4105",
+        "message": {
+          "id": "31111cba-9997-4907-b59e-ddf267be4105",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1740787278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Near the coastline, turtles combine magnetic imprinting with local olfactory cues, wave direction, and coastal topography to pinpoint their natal nesting beach."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "12acc04d-e9d6-4a13-be80-956f2e74a4f0",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "31111cba-9997-4907-b59e-ddf267be4105",
+    "plugin_ids": null,
+    "conversation_id": "054f62cb-e661-4f37-9f45-62b7cc413402",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "How Roman concrete resists seawater erosion",
+    "create_time": 1741219200,
+    "update_time": 1741219278,
+    "mapping": {
+      "19bbd5b4-95ab-4c5b-8ab1-8925e514ca4d": {
+        "id": "19bbd5b4-95ab-4c5b-8ab1-8925e514ca4d",
+        "message": {
+          "id": "19bbd5b4-95ab-4c5b-8ab1-8925e514ca4d",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741219200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why have ancient Roman harbors lasted two millennia in salt water while modern steel-reinforced concrete spalls?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "8e35bc19-d05c-4249-a08a-c79810a6b41d"
+        ]
+      },
+      "8e35bc19-d05c-4249-a08a-c79810a6b41d": {
+        "id": "8e35bc19-d05c-4249-a08a-c79810a6b41d",
+        "message": {
+          "id": "8e35bc19-d05c-4249-a08a-c79810a6b41d",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741219215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Romans mixed volcanic ash pozzolana with quicklime and seawater, creating a mineral matrix rich in aluminum tobermorite. Seawater slowly dissolves lime clasts and precipitates reinforcing crystals that self-heal microcracks."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "19bbd5b4-95ab-4c5b-8ab1-8925e514ca4d",
+        "children": [
+          "38da296b-1e45-4a37-9103-efab73d09923"
+        ]
+      },
+      "38da296b-1e45-4a37-9103-efab73d09923": {
+        "id": "38da296b-1e45-4a37-9103-efab73d09923",
+        "message": {
+          "id": "38da296b-1e45-4a37-9103-efab73d09923",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741219260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Does Roman concrete work for tall modern skyscrapers?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "8e35bc19-d05c-4249-a08a-c79810a6b41d",
+        "children": [
+          "dae03ec9-3cf8-4f61-bf0d-8543f1724043"
+        ]
+      },
+      "dae03ec9-3cf8-4f61-bf0d-8543f1724043": {
+        "id": "dae03ec9-3cf8-4f61-bf0d-8543f1724043",
+        "message": {
+          "id": "dae03ec9-3cf8-4f61-bf0d-8543f1724043",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741219278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Not directly, because it has much lower tensile strength than steel-reinforced concrete and cures slowly, though marine engineers are adapting its mineral chemistry for coastal seawalls."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "38da296b-1e45-4a37-9103-efab73d09923",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "dae03ec9-3cf8-4f61-bf0d-8543f1724043",
+    "plugin_ids": null,
+    "conversation_id": "5838cf1c-1ca9-42c3-b159-b163c0a8e77a",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Engineering behind Gothic flying buttresses",
+    "create_time": 1741651200,
+    "update_time": 1741651278,
+    "mapping": {
+      "4fbc47a8-6b1d-4c94-9a63-a46808e648b1": {
+        "id": "4fbc47a8-6b1d-4c94-9a63-a46808e648b1",
+        "message": {
+          "id": "4fbc47a8-6b1d-4c94-9a63-a46808e648b1",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741651200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How did flying buttresses allow Gothic cathedrals to replace thick stone walls with huge stained-glass windows?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "3186312b-36fa-47e2-917c-85afd6f61471"
+        ]
+      },
+      "3186312b-36fa-47e2-917c-85afd6f61471": {
+        "id": "3186312b-36fa-47e2-917c-85afd6f61471",
+        "message": {
+          "id": "3186312b-36fa-47e2-917c-85afd6f61471",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741651215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Pointed ribbed vaults channel roof weight outward as lateral thrust. External stone arches—flying buttresses—catch that outward force high up and redirect it down into heavy exterior piers, freeing the interior walls from load-bearing duty."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "4fbc47a8-6b1d-4c94-9a63-a46808e648b1",
+        "children": [
+          "f1a8c5f5-9325-4e89-8bc4-513fece656a5"
+        ]
+      },
+      "f1a8c5f5-9325-4e89-8bc4-513fece656a5": {
+        "id": "f1a8c5f5-9325-4e89-8bc4-513fece656a5",
+        "message": {
+          "id": "f1a8c5f5-9325-4e89-8bc4-513fece656a5",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741651260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why were decorative stone pinnacles placed on top of the outer piers?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "3186312b-36fa-47e2-917c-85afd6f61471",
+        "children": [
+          "26b95450-b968-4bf5-a064-943b1c929cb9"
+        ]
+      },
+      "26b95450-b968-4bf5-a064-943b1c929cb9": {
+        "id": "26b95450-b968-4bf5-a064-943b1c929cb9",
+        "message": {
+          "id": "26b95450-b968-4bf5-a064-943b1c929cb9",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1741651278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Pinnacles were structural as well as ornamental: their vertical weight steepened the resultant force vector downward so the piers resisted tipping outward."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "f1a8c5f5-9325-4e89-8bc4-513fece656a5",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "26b95450-b968-4bf5-a064-943b1c929cb9",
+    "plugin_ids": null,
+    "conversation_id": "b0ac33bc-572e-4687-9af4-2b43688ddce3",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Stepwells of ancient western India",
+    "create_time": 1742083200,
+    "update_time": 1742083278,
+    "mapping": {
+      "f861934d-2f34-4600-b376-4063dd5c168a": {
+        "id": "f861934d-2f34-4600-b376-4063dd5c168a",
+        "message": {
+          "id": "f861934d-2f34-4600-b376-4063dd5c168a",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742083200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why were Indian stepwells built with hundreds of symmetrical stone steps descending deep underground?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "dd40de8a-974f-49e6-9761-176a9cb2c373"
+        ]
+      },
+      "dd40de8a-974f-49e6-9761-176a9cb2c373": {
+        "id": "dd40de8a-974f-49e6-9761-176a9cb2c373",
+        "message": {
+          "id": "dd40de8a-974f-49e6-9761-176a9cb2c373",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742083215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "In semi-arid regions with seasonal monsoons, groundwater fluctuates dramatically through the year. Tiered staircases let communities reach the water table in every season while shaded subterranean pavilions cooled travelers by several degrees."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "f861934d-2f34-4600-b376-4063dd5c168a",
+        "children": [
+          "c69e9a9e-1b87-4db3-933e-6f7d738a564d"
+        ]
+      },
+      "c69e9a9e-1b87-4db3-933e-6f7d738a564d": {
+        "id": "c69e9a9e-1b87-4db3-933e-6f7d738a564d",
+        "message": {
+          "id": "c69e9a9e-1b87-4db3-933e-6f7d738a564d",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742083260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How did builders keep the deep stone walls from collapsing inward?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "dd40de8a-974f-49e6-9761-176a9cb2c373",
+        "children": [
+          "adccc919-013d-44ec-bb12-d60bc1c95b2e"
+        ]
+      },
+      "adccc919-013d-44ec-bb12-d60bc1c95b2e": {
+        "id": "adccc919-013d-44ec-bb12-d60bc1c95b2e",
+        "message": {
+          "id": "adccc919-013d-44ec-bb12-d60bc1c95b2e",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742083278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "They braced the excavated trench with transverse stone arches, colonnaded galleries, and stepped retaining walls that balanced surrounding soil pressure."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "c69e9a9e-1b87-4db3-933e-6f7d738a564d",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "adccc919-013d-44ec-bb12-d60bc1c95b2e",
+    "plugin_ids": null,
+    "conversation_id": "778acfa4-e295-4623-a838-b1d6143a4906",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Timber joinery in traditional Japanese temples",
+    "create_time": 1742515200,
+    "update_time": 1742515278,
+    "mapping": {
+      "a1364020-aad9-422f-b795-8759e173a218": {
+        "id": "a1364020-aad9-422f-b795-8759e173a218",
+        "message": {
+          "id": "a1364020-aad9-422f-b795-8759e173a218",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742515200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How do centuries-old Japanese wooden pagodas survive major earthquakes without nails?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "9c52ea97-4d73-4871-acc1-14143b398c02"
+        ]
+      },
+      "9c52ea97-4d73-4871-acc1-14143b398c02": {
+        "id": "9c52ea97-4d73-4871-acc1-14143b398c02",
+        "message": {
+          "id": "9c52ea97-4d73-4871-acc1-14143b398c02",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742515215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Interlocking mortise-and-tenon joints flex and dissipate seismic energy through friction rather than snapping rigidly. A suspended central timber pillar, the shinbashira, acts like a tuned mass damper opposing each storys sway."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "a1364020-aad9-422f-b795-8759e173a218",
+        "children": [
+          "5b84b5f2-33fe-4f6a-ad37-de9bab77c34b"
+        ]
+      },
+      "5b84b5f2-33fe-4f6a-ad37-de9bab77c34b": {
+        "id": "5b84b5f2-33fe-4f6a-ad37-de9bab77c34b",
+        "message": {
+          "id": "5b84b5f2-33fe-4f6a-ad37-de9bab77c34b",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742515260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What wood species were traditionally prized for these temples?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "9c52ea97-4d73-4871-acc1-14143b398c02",
+        "children": [
+          "fbd2106b-9522-49fd-bc31-84d6f9c40e9e"
+        ]
+      },
+      "fbd2106b-9522-49fd-bc31-84d6f9c40e9e": {
+        "id": "fbd2106b-9522-49fd-bc31-84d6f9c40e9e",
+        "message": {
+          "id": "fbd2106b-9522-49fd-bc31-84d6f9c40e9e",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742515278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Japanese cypress (hinoki) was favored for its straight grain, natural resistance to rot and insects, and dimensional stability over centuries."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "5b84b5f2-33fe-4f6a-ad37-de9bab77c34b",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "fbd2106b-9522-49fd-bc31-84d6f9c40e9e",
+    "plugin_ids": null,
+    "conversation_id": "e0f32a2b-36c1-45de-abdf-86fdd8d26182",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Aqueduct gradients and gravity-fed water",
+    "create_time": 1742947200,
+    "update_time": 1742947278,
+    "mapping": {
+      "8d84be3f-f999-4cc1-90aa-1ffb5b5e44eb": {
+        "id": "8d84be3f-f999-4cc1-90aa-1ffb5b5e44eb",
+        "message": {
+          "id": "8d84be3f-f999-4cc1-90aa-1ffb5b5e44eb",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742947200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How did ancient Roman surveyors maintain tiny downhill slopes across tens of kilometers for aqueducts?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "e1e61763-928b-4de6-b09d-d8c6c0fc1020"
+        ]
+      },
+      "e1e61763-928b-4de6-b09d-d8c6c0fc1020": {
+        "id": "e1e61763-928b-4de6-b09d-d8c6c0fc1020",
+        "message": {
+          "id": "e1e61763-928b-4de6-b09d-d8c6c0fc1020",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742947215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Surveyors used a chorobates—a long wooden leveling bench with plumb lines and a water trough—to hold gradients as shallow as 15 to 30 centimeters per kilometer, routing mostly through underground conduits and raising arches only over valleys."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "8d84be3f-f999-4cc1-90aa-1ffb5b5e44eb",
+        "children": [
+          "8eb0c622-87f0-435a-8cdf-34f835729d09"
+        ]
+      },
+      "8eb0c622-87f0-435a-8cdf-34f835729d09": {
+        "id": "8eb0c622-87f0-435a-8cdf-34f835729d09",
+        "message": {
+          "id": "8eb0c622-87f0-435a-8cdf-34f835729d09",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742947260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What happened when an aqueduct had to cross a very deep valley?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "e1e61763-928b-4de6-b09d-d8c6c0fc1020",
+        "children": [
+          "2d4805e4-e7ca-40ad-93d4-c20f50bab547"
+        ]
+      },
+      "2d4805e4-e7ca-40ad-93d4-c20f50bab547": {
+        "id": "2d4805e4-e7ca-40ad-93d4-c20f50bab547",
+        "message": {
+          "id": "2d4805e4-e7ca-40ad-93d4-c20f50bab547",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1742947278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Instead of impossibly tall arches, engineers sometimes built inverted siphons using sealed lead or stone pipes so water descended under pressure and rose up the opposite slope."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "8eb0c622-87f0-435a-8cdf-34f835729d09",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "2d4805e4-e7ca-40ad-93d4-c20f50bab547",
+    "plugin_ids": null,
+    "conversation_id": "c9f4b218-33bc-45ec-920d-606e876776c8",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Write-ahead logging in relational databases",
+    "create_time": 1743379200,
+    "update_time": 1743379278,
+    "mapping": {
+      "e8f48207-10cd-455f-9d62-e021fa38758d": {
+        "id": "e8f48207-10cd-455f-9d62-e021fa38758d",
+        "message": {
+          "id": "e8f48207-10cd-455f-9d62-e021fa38758d",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743379200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why do databases like PostgreSQL and SQLite write changes to a write-ahead log before updating data pages?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "4a27acd4-470a-47a7-852a-b3fb7f07d27a"
+        ]
+      },
+      "4a27acd4-470a-47a7-852a-b3fb7f07d27a": {
+        "id": "4a27acd4-470a-47a7-852a-b3fb7f07d27a",
+        "message": {
+          "id": "4a27acd4-470a-47a7-852a-b3fb7f07d27a",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743379215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Sequential appends to a write-ahead log are much faster than random writes across scattered B-tree pages. If power fails mid-transaction, replaying committed log records restores durability without corrupting table files."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "e8f48207-10cd-455f-9d62-e021fa38758d",
+        "children": [
+          "5219ef42-1a92-4b88-8de0-218e4c7e2742"
+        ]
+      },
+      "5219ef42-1a92-4b88-8de0-218e4c7e2742": {
+        "id": "5219ef42-1a92-4b88-8de0-218e4c7e2742",
+        "message": {
+          "id": "5219ef42-1a92-4b88-8de0-218e4c7e2742",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743379260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What does a checkpoint do in WAL mode?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "4a27acd4-470a-47a7-852a-b3fb7f07d27a",
+        "children": [
+          "1587a0e2-525a-49f0-b74b-618fe9383493"
+        ]
+      },
+      "1587a0e2-525a-49f0-b74b-618fe9383493": {
+        "id": "1587a0e2-525a-49f0-b74b-618fe9383493",
+        "message": {
+          "id": "1587a0e2-525a-49f0-b74b-618fe9383493",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743379278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "A checkpoint flushes dirty pages from memory back into the main database file so the WAL can be truncated or recycled and crash recovery stays fast."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "5219ef42-1a92-4b88-8de0-218e4c7e2742",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "1587a0e2-525a-49f0-b74b-618fe9383493",
+    "plugin_ids": null,
+    "conversation_id": "9de5b173-1cb6-4752-aebe-f8fd3da8988c",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "B-tree versus LSM-tree storage engines",
+    "create_time": 1743811200,
+    "update_time": 1743811278,
+    "mapping": {
+      "64d5a206-b1dc-44c1-967c-9cced8fb1f8c": {
+        "id": "64d5a206-b1dc-44c1-967c-9cced8fb1f8c",
+        "message": {
+          "id": "64d5a206-b1dc-44c1-967c-9cced8fb1f8c",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743811200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "When does an LSM-tree storage engine outperform a classic B-tree?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "07e76bb7-906a-4a08-9fbf-3a7c5b7f4312"
+        ]
+      },
+      "07e76bb7-906a-4a08-9fbf-3a7c5b7f4312": {
+        "id": "07e76bb7-906a-4a08-9fbf-3a7c5b7f4312",
+        "message": {
+          "id": "07e76bb7-906a-4a08-9fbf-3a7c5b7f4312",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743811215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "LSM-trees turn random updates into sequential memory-table flushes and background compactions, giving far higher write throughput and better compression on SSDs. B-trees shine on point reads and predictable tail latency without compaction spikes."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "64d5a206-b1dc-44c1-967c-9cced8fb1f8c",
+        "children": [
+          "ee0c02b3-55de-4121-a7d2-9481f82f1225"
+        ]
+      },
+      "ee0c02b3-55de-4121-a7d2-9481f82f1225": {
+        "id": "ee0c02b3-55de-4121-a7d2-9481f82f1225",
+        "message": {
+          "id": "ee0c02b3-55de-4121-a7d2-9481f82f1225",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743811260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How do LSM-trees keep point lookups reasonably fast across multiple SSTables?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "07e76bb7-906a-4a08-9fbf-3a7c5b7f4312",
+        "children": [
+          "03ae069d-dda5-4d77-abf9-b195542cbee8"
+        ]
+      },
+      "03ae069d-dda5-4d77-abf9-b195542cbee8": {
+        "id": "03ae069d-dda5-4d77-abf9-b195542cbee8",
+        "message": {
+          "id": "03ae069d-dda5-4d77-abf9-b195542cbee8",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1743811278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Each sorted table carries an in-memory Bloom filter and sparse key index so queries skip tables that definitely do not contain the requested key."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "ee0c02b3-55de-4121-a7d2-9481f82f1225",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "03ae069d-dda5-4d77-abf9-b195542cbee8",
+    "plugin_ids": null,
+    "conversation_id": "b1a1ab14-40dd-4de2-b2d3-6468f78b10f6",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Raft consensus leader election walkthrough",
+    "create_time": 1744243200,
+    "update_time": 1744243278,
+    "mapping": {
+      "a225dcba-c844-4f3b-9b8f-74b9fe49e03b": {
+        "id": "a225dcba-c844-4f3b-9b8f-74b9fe49e03b",
+        "message": {
+          "id": "a225dcba-c844-4f3b-9b8f-74b9fe49e03b",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744243200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How does Raft prevent two nodes from both becoming leader during a network partition?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "ede4cf03-5d0f-433c-9170-92aec0c787dd"
+        ]
+      },
+      "ede4cf03-5d0f-433c-9170-92aec0c787dd": {
+        "id": "ede4cf03-5d0f-433c-9170-92aec0c787dd",
+        "message": {
+          "id": "ede4cf03-5d0f-433c-9170-92aec0c787dd",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744243215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Every candidate must win votes from a strict majority quorum in the current term, and each node grants at most one vote per term. Because any two majorities overlap by at least one server, at most one leader can be elected per term."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "a225dcba-c844-4f3b-9b8f-74b9fe49e03b",
+        "children": [
+          "d48f052d-73b2-4353-a5e4-a3d41d37de13"
+        ]
+      },
+      "d48f052d-73b2-4353-a5e4-a3d41d37de13": {
+        "id": "d48f052d-73b2-4353-a5e4-a3d41d37de13",
+        "message": {
+          "id": "d48f052d-73b2-4353-a5e4-a3d41d37de13",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744243260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why does Raft randomize election timeouts?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "ede4cf03-5d0f-433c-9170-92aec0c787dd",
+        "children": [
+          "ef60c762-e1b5-4c0c-a587-f7786e505c53"
+        ]
+      },
+      "ef60c762-e1b5-4c0c-a587-f7786e505c53": {
+        "id": "ef60c762-e1b5-4c0c-a587-f7786e505c53",
+        "message": {
+          "id": "ef60c762-e1b5-4c0c-a587-f7786e505c53",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744243278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Randomized timeouts make it unlikely that multiple followers time out simultaneously and split the vote, allowing one node to gather a quorum quickly."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "d48f052d-73b2-4353-a5e4-a3d41d37de13",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "ef60c762-e1b5-4c0c-a587-f7786e505c53",
+    "plugin_ids": null,
+    "conversation_id": "dd7e0d8e-356c-40b6-95d6-b4b7b3260cdd",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Consistent hashing for partitioned caches",
+    "create_time": 1744675200,
+    "update_time": 1744675278,
+    "mapping": {
+      "2a86004c-a44e-4b07-ba16-a2f5cf2307c0": {
+        "id": "2a86004c-a44e-4b07-ba16-a2f5cf2307c0",
+        "message": {
+          "id": "2a86004c-a44e-4b07-ba16-a2f5cf2307c0",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744675200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How does consistent hashing minimize cache invalidation when adding or removing a server?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "2808915b-582b-42f5-8114-57e10dbf2978"
+        ]
+      },
+      "2808915b-582b-42f5-8114-57e10dbf2978": {
+        "id": "2808915b-582b-42f5-8114-57e10dbf2978",
+        "message": {
+          "id": "2808915b-582b-42f5-8114-57e10dbf2978",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744675215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Both keys and servers are hashed onto the same circular ring, and each key maps to the next server clockwise. Adding or removing a node only remaps keys along its adjacent ring segment—roughly 1/N of the dataset—instead of reshuffling everything."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "2a86004c-a44e-4b07-ba16-a2f5cf2307c0",
+        "children": [
+          "57daefd4-e5ee-41eb-a6f3-b881481176b6"
+        ]
+      },
+      "57daefd4-e5ee-41eb-a6f3-b881481176b6": {
+        "id": "57daefd4-e5ee-41eb-a6f3-b881481176b6",
+        "message": {
+          "id": "57daefd4-e5ee-41eb-a6f3-b881481176b6",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744675260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Why do production systems add virtual nodes to the hash ring?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "2808915b-582b-42f5-8114-57e10dbf2978",
+        "children": [
+          "b2d30612-e864-4441-ab7c-59ab8a6abf9d"
+        ]
+      },
+      "b2d30612-e864-4441-ab7c-59ab8a6abf9d": {
+        "id": "b2d30612-e864-4441-ab7c-59ab8a6abf9d",
+        "message": {
+          "id": "b2d30612-e864-4441-ab7c-59ab8a6abf9d",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1744675278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Assigning dozens of virtual positions per physical server smooths out random hash skew and spreads load evenly across hardware of different capacities."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "57daefd4-e5ee-41eb-a6f3-b881481176b6",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "b2d30612-e864-4441-ab7c-59ab8a6abf9d",
+    "plugin_ids": null,
+    "conversation_id": "b0cbbd75-9850-4928-8ef1-67b0540d6aea",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  },
+  {
+    "title": "Backpressure strategies in event queues",
+    "create_time": 1745107200,
+    "update_time": 1745107278,
+    "mapping": {
+      "c931267d-983e-429f-b63b-cf2d1ab5afc4": {
+        "id": "c931267d-983e-429f-b63b-cf2d1ab5afc4",
+        "message": {
+          "id": "c931267d-983e-429f-b63b-cf2d1ab5afc4",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1745107200,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "What should a streaming pipeline do when producers emit events faster than consumers can process them?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": null,
+        "children": [
+          "a1d1eb89-ae1a-43ea-9383-c1f1e1e16404"
+        ]
+      },
+      "a1d1eb89-ae1a-43ea-9383-c1f1e1e16404": {
+        "id": "a1d1eb89-ae1a-43ea-9383-c1f1e1e16404",
+        "message": {
+          "id": "a1d1eb89-ae1a-43ea-9383-c1f1e1e16404",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1745107215,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Use bounded queues to propagate backpressure upstream: block or slow producers, return HTTP 429 with retry-after headers, or shed non-critical work explicitly. Unbounded buffers hide overload until memory exhaustion crashes the process."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "c931267d-983e-429f-b63b-cf2d1ab5afc4",
+        "children": [
+          "de6a5bb8-2d9b-4e20-9dfc-6f0c5738f6c6"
+        ]
+      },
+      "de6a5bb8-2d9b-4e20-9dfc-6f0c5738f6c6": {
+        "id": "de6a5bb8-2d9b-4e20-9dfc-6f0c5738f6c6",
+        "message": {
+          "id": "de6a5bb8-2d9b-4e20-9dfc-6f0c5738f6c6",
+          "author": {
+            "role": "user",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1745107260,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "How does batching interact with backpressure and latency?"
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": false,
+          "weight": 1,
+          "metadata": {},
+          "recipient": "all"
+        },
+        "parent": "a1d1eb89-ae1a-43ea-9383-c1f1e1e16404",
+        "children": [
+          "9fab301b-5f25-4b79-8c71-11382dfe452f"
+        ]
+      },
+      "9fab301b-5f25-4b79-8c71-11382dfe452f": {
+        "id": "9fab301b-5f25-4b79-8c71-11382dfe452f",
+        "message": {
+          "id": "9fab301b-5f25-4b79-8c71-11382dfe452f",
+          "author": {
+            "role": "assistant",
+            "name": null,
+            "metadata": {}
+          },
+          "create_time": 1745107278,
+          "update_time": null,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Adaptive batching amortizes per-message I/O overhead when queues grow, increasing throughput under load while flushing small batches promptly during quiet periods."
+            ]
+          },
+          "status": "finished_successfully",
+          "end_turn": true,
+          "weight": 1,
+          "metadata": {
+            "model_slug": "sample-model"
+          },
+          "recipient": "all"
+        },
+        "parent": "de6a5bb8-2d9b-4e20-9dfc-6f0c5738f6c6",
+        "children": []
+      }
+    },
+    "moderation_results": [],
+    "current_node": "9fab301b-5f25-4b79-8c71-11382dfe452f",
+    "plugin_ids": null,
+    "conversation_id": "d1cd1dfd-dcbe-46fa-9836-4e6f46c0b149",
+    "conversation_template_id": null,
+    "gizmo_id": null,
+    "is_archived": false,
+    "is_starred": false,
+    "default_model_slug": "sample-model"
+  }
+]
