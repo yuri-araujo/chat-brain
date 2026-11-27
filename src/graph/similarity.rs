@@ -38,6 +38,11 @@ impl ConversationVectors {
         Self { centroid, segments: all }
     }
 
+    /// Token-weighted, L2-normalized conversation embedding centroid.
+    pub fn centroid(&self) -> &[f32] {
+        &self.centroid
+    }
+
     fn best_segment_match(&self, other: &Self) -> f32 {
         let dim = self.centroid.len();
         if dim == 0 || other.centroid.len() != dim || self.segments.is_empty() || other.segments.is_empty() {

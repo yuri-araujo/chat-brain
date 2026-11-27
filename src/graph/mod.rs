@@ -5,6 +5,7 @@ pub mod cluster;
 pub mod insights;
 pub mod layout;
 pub mod similarity;
+pub mod structure;
 
 use std::collections::HashMap;
 
@@ -12,6 +13,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::database::sqlite;
+use crate::settings::LayoutEngine;
 use cluster::Cluster;
 use insights::BrainInsights;
 use layout::Spring;
@@ -27,6 +29,11 @@ pub struct GraphStats {
 /// Recomputes candidate edges from the stored embeddings and lays out conversations that
 /// have no position yet, leaving existing positions untouched.
 pub fn rebuild(conn: &mut Connection) -> Result<GraphStats> {
+    rebuild_with(conn, LayoutEngine::ForceAtlas2)
+}
+
+/// Recomputes candidate edges and lays out unplaced conversations using `engine`.
+pub fn rebuild_with(conn: &mut Connection, engine: LayoutEngine) -> Result<GraphStats> {
     let segments = sqlite::embedded_segments(conn)?;
     let groups: Vec<_> = segments.chunk_by(|a, b| a.conversation_id == b.conversation_id).collect();
     let ids: Vec<&str> = groups.iter().map(|g| g[0].conversation_id.as_str()).collect();
@@ -35,25 +42,36 @@ pub fn rebuild(conn: &mut Connection) -> Result<GraphStats> {
         .map(|g| ConversationVectors::new(g.iter().map(|s| (s.tokens, s.embedding.clone()))))
         .collect();
     let edges = similarity::candidate_edges(&vectors);
-    drop(vectors);
-
-    // e5 similarities cluster in a narrow band, so spring strength uses each edge's place
-    // within the observed range, squared so the strongest links dominate the layout.
-    let (low, high) = edges
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(lo, hi), e| (lo.min(e.similarity), hi.max(e.similarity)));
-    let springs: Vec<Spring> = edges
-        .iter()
-        .map(|e| {
-            let relative = if high > low { f64::from((e.similarity - low) / (high - low)) } else { 1.0 };
-            Spring { a: e.a, b: e.b, weight: relative * relative }
-        })
-        .collect();
 
     let stored = sqlite::positions(conn)?;
     let fixed: Vec<Option<[f64; 3]>> = ids.iter().map(|id| stored.get(*id).copied()).collect();
     let placed = fixed.iter().filter(|p| p.is_none()).count();
-    let positions = layout::layout(&fixed, &springs);
+
+    let positions = match engine {
+        LayoutEngine::EmbeddingPca => {
+            let centroids: Vec<&[f32]> = vectors.iter().map(ConversationVectors::centroid).collect();
+            let projected = layout::pca_3d(&centroids);
+            drop(vectors);
+            // Respect any already-pinned positions if doing a partial rebuild.
+            fixed.iter().zip(projected).map(|(f, p)| f.unwrap_or(p)).collect()
+        }
+        LayoutEngine::ForceAtlas2 | LayoutEngine::LinLogWeb => {
+            drop(vectors);
+            // e5 similarities cluster in a narrow band, so spring strength uses each edge's place
+            // within the observed range, squared so the strongest links dominate the layout.
+            let (low, high) = edges
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), e| (lo.min(e.similarity), hi.max(e.similarity)));
+            let springs: Vec<Spring> = edges
+                .iter()
+                .map(|e| {
+                    let relative = if high > low { f64::from((e.similarity - low) / (high - low)) } else { 1.0 };
+                    Spring { a: e.a, b: e.b, weight: relative * relative }
+                })
+                .collect();
+            layout::layout_with(&fixed, &springs, engine == LayoutEngine::LinLogWeb)
+        }
+    };
 
     let edge_rows: Vec<(&str, &str, f32)> = edges.iter().map(|e| (ids[e.a], ids[e.b], e.similarity)).collect();
     let position_rows: Vec<(&str, [f64; 3])> = ids.iter().copied().zip(positions).collect();
@@ -63,8 +81,13 @@ pub fn rebuild(conn: &mut Connection) -> Result<GraphStats> {
 
 /// Clears all stored coordinates and computes a fresh 3D layout from scratch.
 pub fn relayout(conn: &mut Connection) -> Result<GraphStats> {
+    relayout_with(conn, LayoutEngine::ForceAtlas2)
+}
+
+/// Clears all stored coordinates and computes a fresh 3D layout using `engine`.
+pub fn relayout_with(conn: &mut Connection, engine: LayoutEngine) -> Result<GraphStats> {
     sqlite::clear_positions(conn)?;
-    rebuild(conn)
+    rebuild_with(conn, engine)
 }
 
 /// Fast incremental `O(k · N)` update for a small batch of newly added or edited conversations.
@@ -168,6 +191,8 @@ pub struct GraphEdge {
 /// The laid-out graph as the viewer needs it.
 pub struct Graph {
     pub nodes: Vec<Node>,
+    /// Original persisted 3D coordinates from SQLite (foundation for live structure morphing).
+    pub base_positions: Vec<[f32; 3]>,
     pub edges: Vec<GraphEdge>,
     /// Detected semantic clusters, largest first.
     pub clusters: Vec<Cluster>,
@@ -181,6 +206,8 @@ pub struct Graph {
     sorted_similarities: Vec<f32>,
     /// Earliest and latest `create_time` across all nodes.
     pub time_span: (f64, f64),
+    /// Local timezone offset in seconds (cached at load for Time-of-Day coloring).
+    pub local_utc_offset_secs: i64,
     /// Precomputed temporal, volumetric, and topological statistics for the Insights HUD.
     pub insights: BrainInsights,
 }
@@ -197,6 +224,7 @@ impl Graph {
                 position: row.position.map(|v| v as f32),
             })
             .collect();
+        let base_positions: Vec<[f32; 3]> = nodes.iter().map(|n| n.position).collect();
         let id_index: HashMap<String, usize> =
             nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
         let mut edges: Vec<GraphEdge> = sqlite::graph_edges(conn)?
@@ -238,6 +266,7 @@ impl Graph {
 
         Ok(Self {
             nodes,
+            base_positions,
             edges,
             clusters,
             node_cluster,
@@ -245,8 +274,41 @@ impl Graph {
             adjacency,
             sorted_similarities,
             time_span,
+            local_utc_offset_secs: local_offset,
             insights,
         })
+    }
+
+    /// Updates displayed node coordinates (e.g. during live brain structure morphing) and
+    /// refreshes every cluster's 3D centroid so floating badges and FocusCluster stay locked on.
+    pub fn apply_positions(&mut self, positions: &[[f32; 3]]) {
+        if positions.len() != self.nodes.len() {
+            return;
+        }
+        for (node, &p) in self.nodes.iter_mut().zip(positions) {
+            node.position = p;
+        }
+        if self.clusters.is_empty() {
+            return;
+        }
+        let mut sums = vec![[0.0f32; 3]; self.clusters.len()];
+        let mut counts = vec![0usize; self.clusters.len()];
+        for (i, &p) in positions.iter().enumerate() {
+            if let Some(&cid) = self.node_cluster.get(i)
+                && cid < sums.len()
+            {
+                for k in 0..3 {
+                    sums[cid][k] += p[k];
+                }
+                counts[cid] += 1;
+            }
+        }
+        for (c, (sum, cnt)) in self.clusters.iter_mut().zip(sums.into_iter().zip(counts)) {
+            if cnt > 0 {
+                let inv = 1.0 / cnt as f32;
+                c.centroid = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+            }
+        }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -270,6 +332,7 @@ impl Graph {
         self.edges.partition_point(|e| e.similarity >= threshold)
     }
 
+    #[cfg(test)]
     pub fn positions(&self) -> Vec<[f32; 3]> {
         self.nodes.iter().map(|n| n.position).collect()
     }

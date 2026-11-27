@@ -22,6 +22,15 @@ pub struct Settings {
     pub node_scale: f32,
     pub link_brightness: f32,
     pub color_mode: ColorMode,
+    /// Multi-stop color palette applied across Spectrum, Topics, Age, Hubs, and Time-of-Day modes.
+    #[serde(default)]
+    pub color_palette: ColorPalette,
+    /// Live-morphable 3D geometric arrangement of the brain structure.
+    #[serde(default)]
+    pub structure: BrainStructure,
+    /// Underlying physics / embedding algorithm used when recomputing base 3D coordinates.
+    #[serde(default)]
+    pub layout_engine: LayoutEngine,
     pub theme: ThemePreset,
     /// Most recently chosen dark theme, restored when toggling back from a light theme.
     #[serde(default = "default_dark_theme")]
@@ -92,6 +101,9 @@ impl Default for Settings {
             node_scale: 1.0,
             link_brightness: 1.0,
             color_mode: ColorMode::Spectrum,
+            color_palette: ColorPalette::default(),
+            structure: BrainStructure::default(),
+            layout_engine: LayoutEngine::default(),
             theme: ThemePreset::Obsidian,
             last_dark_theme: ThemePreset::Obsidian,
             last_light_theme: ThemePreset::Paper,
@@ -253,15 +265,153 @@ impl BackdropStyle {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 pub enum ColorMode {
-    /// Luminous dual-tone spectrum across the 3D manifold.
+    /// True 3D angular + radial multi-stop spectrum across the brain manifold.
+    #[default]
     #[serde(alias = "Region")]
     Spectrum,
-    /// High-clarity OKLCH jewel palette per detected semantic cluster.
+    /// Distinct perceptual colors per detected semantic topic cluster.
     Cluster,
-    /// Chronological gradient from earliest to newest conversations.
+    /// Multi-stop chronological gradient from earliest to newest conversations.
     Age,
+    /// Connectivity heat map highlighting dense knowledge hubs vs. quiet outer explorations.
+    HubHeat,
+    /// Cyclic 24-hour local-time gradient (midnight → dawn → midday → evening).
+    TimeOfDay,
+}
+
+impl ColorMode {
+    pub const ALL: [Self; 5] = [Self::Spectrum, Self::Cluster, Self::Age, Self::HubHeat, Self::TimeOfDay];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spectrum => "3D Spectrum",
+            Self::Cluster => "Semantic Topics",
+            Self::Age => "Conversation Age",
+            Self::HubHeat => "Activity & Hubs",
+            Self::TimeOfDay => "Time of Day",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum ColorPalette {
+    /// 5 bespoke accents tailored to the active dark or light UI theme.
+    #[default]
+    ThemeMulti,
+    /// Full luminous jewel spectrum (teal → cerulean → violet → magenta → coral → gold).
+    Prismatic,
+    /// Polar northern-lights ramp (emerald → cyan → indigo → orchid → rose).
+    Aurora,
+    /// Cosmic heat ramp (deep indigo → plum → crimson → tangerine → warm gold).
+    Nebula,
+    /// Natural mineral & botanical ramp (moss → jade → turquoise → ochre → terracotta).
+    Botanical,
+    /// High-energy iridescent ramp (electric cyan → cobalt → ultraviolet → hot pink → amber).
+    Cyber,
+    /// Classic minimalist 2-tone accent gradient from the active theme.
+    ThemeDual,
+}
+
+impl ColorPalette {
+    pub const ALL: [Self; 7] = [
+        Self::ThemeMulti,
+        Self::Prismatic,
+        Self::Aurora,
+        Self::Nebula,
+        Self::Botanical,
+        Self::Cyber,
+        Self::ThemeDual,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThemeMulti => "Theme Multi",
+            Self::Prismatic => "Prismatic",
+            Self::Aurora => "Aurora",
+            Self::Nebula => "Ember Nebula",
+            Self::Botanical => "Botanical",
+            Self::Cyber => "Iridescent",
+            Self::ThemeDual => "Theme Dual",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum BrainStructure {
+    /// Organic 3D semantic cloud from the active base layout engine.
+    #[default]
+    Nebula,
+    /// Sculpted dual-hemisphere cerebral cortex with lobes, fissure, and gyri folds.
+    Cortex,
+    /// Hollow 3D semantic sphere with cross-topic bridges arcing through the interior.
+    Globe,
+    /// Rotating spiral galaxy with topic clusters forming luminous spiral arms.
+    Galaxy,
+    /// Chronological 3D spiral unwinding conversations from oldest to newest.
+    TimeHelix,
+    /// Floating 3D topic islands separated with clean negative space and bridge filaments.
+    Archipelago,
+    /// Continuous 3D neural torus wrapping clusters around a sculpted ring.
+    Torus,
+}
+
+impl BrainStructure {
+    pub const ALL: [Self; 7] = [
+        Self::Nebula,
+        Self::Cortex,
+        Self::Globe,
+        Self::Galaxy,
+        Self::TimeHelix,
+        Self::Archipelago,
+        Self::Torus,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nebula => "Nebula (Force Cloud)",
+            Self::Cortex => "Anatomical Cortex",
+            Self::Globe => "Semantic Globe",
+            Self::Galaxy => "Spiral Galaxy",
+            Self::TimeHelix => "Time Helix",
+            Self::Archipelago => "Topic Islands",
+            Self::Torus => "Neural Torus",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&s| s == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum LayoutEngine {
+    /// Balanced 3D ForceAtlas2 spring-repulsion cloud.
+    #[default]
+    ForceAtlas2,
+    /// High-tension LinLog force layout pulling clusters into dense knots with long axonal filaments.
+    LinLogWeb,
+    /// Direct 3D Principal Component projection of the 384-dim conversation embeddings.
+    EmbeddingPca,
+}
+
+impl LayoutEngine {
+    pub const ALL: [Self; 3] = [Self::ForceAtlas2, Self::LinLogWeb, Self::EmbeddingPca];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ForceAtlas2 => "ForceAtlas2 (Balanced)",
+            Self::LinLogWeb => "Neural Web (High-Tension)",
+            Self::EmbeddingPca => "Embedding PCA (3D)",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]

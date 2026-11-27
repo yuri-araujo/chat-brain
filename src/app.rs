@@ -20,7 +20,7 @@ use crate::importer;
 use crate::importer::parser::Conversation;
 use crate::renderer::gpu::{DEPTH_FORMAT, Globals, Gpu, GraphRenderer};
 use crate::renderer::{self, Bounds, Camera, Highlight, Scene, SceneCache, ThemeColors, wrap_angle};
-use crate::settings::{BackdropStyle, ColorMode, DEFAULT_PITCH, Settings};
+use crate::settings::{BackdropStyle, BrainStructure, ColorMode, DEFAULT_PITCH, Settings};
 use crate::sync::{SyncServer, SyncState};
 use crate::ui::explorer::{self, Command, Explorer};
 use crate::ui::overlay::Overlay;
@@ -48,8 +48,11 @@ const POWER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const SYNC_DEBOUNCE: Duration = Duration::from_millis(900);
 const SYNC_MAX_COALESCE: usize = 15;
 
-pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf, wallpaper: bool) -> Result<()> {
+pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: PathBuf, wallpaper: bool) -> Result<()> {
     let settings = Settings::load(&conn, graph.edges.len())?;
+    let initial_positions = graph::structure::generate(&graph, settings.structure);
+    graph.apply_positions(&initial_positions);
+    let initial_bounds = Bounds::of(&initial_positions);
     let builder = EventLoop::builder();
     #[cfg(windows)]
     let (mut builder, wallpaper) = {
@@ -96,8 +99,9 @@ pub fn run(conn: Connection, graph: Graph, db_path: PathBuf, model_dir: PathBuf,
     };
     let mut app = App {
         shared: Shared {
-            bounds: Bounds::of(&graph.positions()),
-            positions: graph.positions(),
+            bounds: initial_bounds,
+            positions: initial_positions.clone(),
+            morph: StructureMorph::settled(settings.structure, initial_positions),
             conn,
             graph,
             db_path,
@@ -143,12 +147,32 @@ struct ImportJob {
     refit_camera: bool,
 }
 
+/// Smooth 3D cubic-out interpolation between live brain structure shapes.
+struct StructureMorph {
+    active: BrainStructure,
+    from: Vec<[f32; 3]>,
+    target: Vec<[f32; 3]>,
+    progress: f32,
+    last_frame: Option<Instant>,
+}
+
+impl StructureMorph {
+    fn settled(active: BrainStructure, positions: Vec<[f32; 3]>) -> Self {
+        Self { active, from: positions.clone(), target: positions, progress: 1.0, last_frame: None }
+    }
+
+    fn is_moving(&self) -> bool {
+        self.progress < 1.0
+    }
+}
+
 /// State that outlives the window, which the wallpaper session may recreate.
 struct Shared {
     conn: Connection,
     graph: Graph,
     positions: Vec<[f32; 3]>,
     bounds: Bounds,
+    morph: StructureMorph,
     db_path: PathBuf,
     model_dir: PathBuf,
     explorer: Explorer,
@@ -178,12 +202,57 @@ impl Shared {
         Ok(())
     }
 
-    fn reload_graph(&mut self, graph: Graph) {
+    fn reload_graph(&mut self, mut graph: Graph) {
         self.sync_state.set_conversation_count(graph.nodes.len());
-        self.positions = graph.positions();
+        let target = graph::structure::generate(&graph, self.settings.structure);
+        graph.apply_positions(&target);
+        self.positions = target.clone();
         self.bounds = Bounds::of(&self.positions);
+        self.morph = StructureMorph::settled(self.settings.structure, target);
         self.graph = graph;
         self.explorer.reset_after_reload(&self.graph, &self.conn);
+    }
+
+    fn set_structure(&mut self, structure: BrainStructure, perf_mode: bool) {
+        let target = graph::structure::generate(&self.graph, structure);
+        self.bounds = Bounds::of(&target);
+        if perf_mode || self.positions.len() != target.len() || target.is_empty() {
+            self.graph.apply_positions(&target);
+            self.positions = target.clone();
+            self.morph = StructureMorph::settled(structure, target);
+        } else {
+            self.morph = StructureMorph {
+                active: structure,
+                from: self.positions.clone(),
+                target,
+                progress: 0.0,
+                last_frame: Some(Instant::now()),
+            };
+        }
+    }
+
+    fn step_morph(&mut self, perf_mode: bool, now: Instant) -> bool {
+        if !self.morph.is_moving() {
+            return false;
+        }
+        if perf_mode || self.morph.from.len() != self.morph.target.len() {
+            self.morph.progress = 1.0;
+            self.morph.last_frame = None;
+            self.positions.clone_from(&self.morph.target);
+            self.graph.apply_positions(&self.positions);
+            return true;
+        }
+        let dt = self.morph.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
+        self.morph.progress = (self.morph.progress + dt / 0.55).min(1.0);
+        let p = self.morph.progress;
+        let eased = 1.0 - (1.0 - p).powi(3);
+        self.positions.resize(self.morph.target.len(), [0.0; 3]);
+        for ((dst, &a), &b) in self.positions.iter_mut().zip(&self.morph.from).zip(&self.morph.target) {
+            *dst = [a[0] + (b[0] - a[0]) * eased, a[1] + (b[1] - a[1]) * eased, a[2] + (b[2] - a[2]) * eased];
+        }
+        self.graph.apply_positions(&self.positions);
+        self.morph.last_frame = (self.morph.progress < 1.0).then_some(now);
+        true
     }
 
     fn reconcile_sync_server(&mut self) {
@@ -234,6 +303,7 @@ impl Shared {
         self.sync_state.set_busy(true);
         let db_path = self.db_path.clone();
         let model_dir = self.model_dir.clone();
+        let layout_engine = self.settings.layout_engine;
         let status = Arc::new(Mutex::new("Parsing export…".to_owned()));
         let status_bg = status.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -257,8 +327,8 @@ impl Shared {
                 })?;
                 if sqlite::graph_is_stale(&conn)? {
                     *status_bg.lock().unwrap_or_else(|e| e.into_inner()) =
-                        "Computing 3D semantic layout…".to_owned();
-                    graph::rebuild(&mut conn)?;
+                        format!("Computing {}…", layout_engine.label());
+                    graph::rebuild_with(&mut conn, layout_engine)?;
                 }
                 Ok(Some(Graph::load(&conn)?))
             })();
@@ -372,12 +442,13 @@ impl Shared {
         self.import_error = None;
         self.sync_state.set_busy(true);
         let db_path = self.db_path.clone();
-        let status = Arc::new(Mutex::new("Recomputing 3D layout…".to_owned()));
+        let layout_engine = self.settings.layout_engine;
+        let status = Arc::new(Mutex::new(format!("Computing {}…", layout_engine.label())));
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = (|| -> Result<Option<Graph>> {
                 let mut conn = sqlite::open(&db_path)?;
-                graph::relayout(&mut conn)?;
+                graph::relayout_with(&mut conn, layout_engine)?;
                 Ok(Some(Graph::load(&conn)?))
             })();
             let _ = tx.send(result);
@@ -1119,6 +1190,27 @@ impl ApplicationHandler for App {
                         view.scene_dirty = true;
                         view.base_edges_dirty = true;
                     }
+                    Key::Character("4") => {
+                        shared.settings.color_mode = ColorMode::HubHeat;
+                        view.scene_dirty = true;
+                        view.base_edges_dirty = true;
+                    }
+                    Key::Character("5") => {
+                        shared.settings.color_mode = ColorMode::TimeOfDay;
+                        view.scene_dirty = true;
+                        view.base_edges_dirty = true;
+                    }
+                    Key::Character("c" | "C") => {
+                        shared.settings.color_palette = shared.settings.color_palette.next();
+                        view.scene_dirty = true;
+                        view.base_edges_dirty = true;
+                    }
+                    Key::Character("g" | "G") => {
+                        shared.settings.structure = shared.settings.structure.next();
+                        shared.set_structure(shared.settings.structure, shared.settings.performance_mode);
+                        view.scene_dirty = true;
+                        view.base_edges_dirty = true;
+                    }
                     Key::Character("t" | "T") => {
                         shared.settings.toggle_light_dark();
                         theme::apply_preset(&view.egui_ctx, shared.settings.theme);
@@ -1141,6 +1233,10 @@ impl ApplicationHandler for App {
                         theme::apply_performance_mode(&view.egui_ctx, shared.settings.performance_mode);
                         if shared.settings.performance_mode {
                             view.stop_all_animations();
+                            if shared.step_morph(true, Instant::now()) {
+                                view.scene_dirty = true;
+                                view.base_edges_dirty = true;
+                            }
                         }
                     }
                     Key::Character("+" | "=") => view.zoom_by(pane, 1.5, middle),
@@ -1751,6 +1847,12 @@ impl View {
             self.scene_dirty = true;
             self.base_edges_dirty = true;
         }
+        let morph_moving = shared.step_morph(perf_mode, now);
+        if morph_moving {
+            self.scene_dirty = true;
+            self.base_edges_dirty = true;
+            self.window.request_redraw();
+        }
 
         let desired_focus = if interactive {
             shared.explorer.selected.or(self.hovered.map(|h| h.1))
@@ -1806,7 +1908,7 @@ impl View {
             self.sync_scene(shared, interactive);
         }
 
-        if ambient_animating && !camera_moving && !theme_blending && !focus_moving {
+        if ambient_animating && !camera_moving && !theme_blending && !focus_moving && !morph_moving {
             if self.mode == Mode::Window {
                 // Interactive window runs at native display refresh (AutoVsync) so rotating
                 // labels and twinkling starlight glide smoothly without 30fps stepping.
@@ -1917,7 +2019,7 @@ impl View {
         let rebuild_base = self.base_edges_dirty || self.scene.is_none();
         self.scene_dirty = false;
         self.base_edges_dirty = false;
-        let cache = SceneCache::update(&mut self.scene_cache, &shared.graph, &shared.settings);
+        let cache = SceneCache::update(&mut self.scene_cache, &shared.graph, &shared.morph.target, &shared.settings);
         let highlight = if interactive {
             let explorer = &shared.explorer;
             Highlight {
@@ -2056,7 +2158,30 @@ impl View {
             theme::apply_performance_mode(&self.egui_ctx, shared.settings.performance_mode);
             if shared.settings.performance_mode {
                 self.stop_all_animations();
+                if shared.step_morph(true, Instant::now()) {
+                    self.scene_dirty = true;
+                    self.base_edges_dirty = true;
+                }
             }
+            self.window.request_redraw();
+        }
+        if ui_response.structure_changed || shared.morph.active != shared.settings.structure {
+            shared.set_structure(shared.settings.structure, shared.settings.performance_mode);
+            if shared.explorer.selected.is_none() {
+                for idx in 0..self.panes.len() {
+                    let fit = self.fit_camera(idx, shared);
+                    let pane = &mut self.panes[idx];
+                    pane.fit_distance = fit.distance;
+                    pane.motion.target_goal = Some(shared.bounds.center);
+                }
+            }
+            self.scene_dirty = true;
+            self.base_edges_dirty = true;
+            self.window.request_redraw();
+        }
+        if ui_response.layout_engine_changed {
+            shared.settings.structure = BrainStructure::Nebula;
+            shared.start_relayout();
             self.window.request_redraw();
         }
         if ui_response.sync_changed {

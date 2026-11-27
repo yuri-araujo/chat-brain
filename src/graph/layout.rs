@@ -38,15 +38,26 @@ fn spread(n: usize) -> f64 {
     SPACING * (n.max(1) as f64).cbrt() * 1.5
 }
 
-/// Positions for every node. `fixed[i] = Some(p)` pins node `i` at `p`; the rest are
-/// placed near their pinned neighbours and then relaxed.
+/// Positions for every node using standard balanced ForceAtlas2. `fixed[i] = Some(p)` pins
+/// node `i` at `p`; the rest are placed near their pinned neighbours and then relaxed.
 pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
+    layout_with(fixed, springs, false)
+}
+
+/// Positions for every node. When `linlog` is true, uses high-tension LinLog-style logarithmic
+/// spring attraction and stronger hub repulsion to pull semantic communities into crisp knots
+/// joined by long axonal filaments.
+pub fn layout_with(fixed: &[Option<Point>], springs: &[Spring], linlog: bool) -> Vec<Point> {
     let n = fixed.len();
     let movable: Vec<bool> = fixed.iter().map(Option::is_none).collect();
     let movable_indices: Vec<usize> = (0..n).filter(|&i| movable[i]).collect();
     if movable_indices.is_empty() {
         return fixed.iter().map(|p| p.unwrap()).collect();
     }
+
+    let rep_scale = if linlog { 1.65 } else { REPULSION };
+    let grav_scale = if linlog { 0.032 } else { GRAVITY };
+    let spring_scale = if linlog { 2.4 } else { 1.0 };
 
     let mut mass = vec![1.0; n];
     for spring in springs {
@@ -81,8 +92,8 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
             for &i in &movable_indices {
                 let p = positions[i];
                 let mi = mass[i];
-                let mut rep = pinned_tree.repulsion_at(p, mi, &pinned_positions, &pinned_mass);
-                let strength = REPULSION * mi;
+                let mut rep = pinned_tree.repulsion_at(p, mi, &pinned_positions, &pinned_mass, rep_scale);
+                let strength = rep_scale * mi;
                 for &j in &movable_indices {
                     if j == i {
                         continue;
@@ -94,19 +105,20 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
                         rep[k] += d[k] * strength * mj / d2;
                     }
                 }
-                let pull = GRAVITY * mi / length(p).max(1e-9);
+                let pull = grav_scale * mi / length(p).max(1e-9);
                 forces[i] = [0, 1, 2].map(|k| rep[k] - p[k] * pull);
             }
             for &Spring { a, b, weight } in &active_springs {
                 let d = sub(positions[b], positions[a]);
+                let coeff = spring_coeff(d, weight, linlog, spring_scale);
                 if movable[a] {
                     for k in 0..3 {
-                        forces[a][k] += weight * d[k];
+                        forces[a][k] += coeff * d[k];
                     }
                 }
                 if movable[b] {
                     for k in 0..3 {
-                        forces[b][k] -= weight * d[k];
+                        forces[b][k] -= coeff * d[k];
                     }
                 }
             }
@@ -130,15 +142,16 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
         let tree = Octree::build(&positions, &mass);
         forces.par_iter_mut().enumerate().filter(|(i, _)| movable[*i]).for_each(|(i, force)| {
             let p = positions[i];
-            let repulsion = tree.repulsion(i, &positions, &mass);
-            let pull = GRAVITY * mass[i] / length(p).max(1e-9);
+            let repulsion = tree.repulsion(i, &positions, &mass, rep_scale);
+            let pull = grav_scale * mass[i] / length(p).max(1e-9);
             *force = [0, 1, 2].map(|k| repulsion[k] - p[k] * pull);
         });
         for &Spring { a, b, weight } in &active_springs {
             let d = sub(positions[b], positions[a]);
+            let coeff = spring_coeff(d, weight, linlog, spring_scale);
             for k in 0..3 {
-                forces[a][k] += weight * d[k];
-                forces[b][k] -= weight * d[k];
+                forces[a][k] += coeff * d[k];
+                forces[b][k] -= coeff * d[k];
             }
         }
 
@@ -156,6 +169,130 @@ pub fn layout(fixed: &[Option<Point>], springs: &[Spring]) -> Vec<Point> {
         }
     }
     positions
+}
+
+#[inline]
+fn spring_coeff(d: Point, weight: f64, linlog: bool, spring_scale: f64) -> f64 {
+    if !linlog {
+        return weight * spring_scale;
+    }
+    let dist = length(d).max(1e-6);
+    // High-tension LinLog: strong local cohesion (`weight^1.35`) with logarithmic long-range pull
+    // so dense communities form compact ganglia separated by long axonal bridges.
+    spring_scale * weight.powf(1.35) * (1.0 + dist).ln() / dist
+}
+
+/// Projects high-dimensional conversation embeddings directly onto their top 3 Principal Components
+/// via parallel power iteration with Gram-Schmidt deflation, scaled to match `spread(n)`.
+pub fn pca_3d(vectors: &[&[f32]]) -> Vec<Point> {
+    let n = vectors.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let dim = vectors[0].len();
+    if dim == 0 || n == 1 {
+        return vec![[0.0; 3]; n];
+    }
+
+    let mut mean = vec![0.0f64; dim];
+    for v in vectors {
+        for (m, &x) in mean.iter_mut().zip(v.iter()) {
+            *m += f64::from(x);
+        }
+    }
+    let inv_n = 1.0 / n as f64;
+    for m in &mut mean {
+        *m *= inv_n;
+    }
+
+    // Center vectors once so every power-iteration step is a clean parallel dot + saxpy.
+    let centered: Vec<Vec<f64>> = vectors
+        .par_iter()
+        .map(|v| v.iter().zip(&mean).map(|(&x, &m)| f64::from(x) - m).collect())
+        .collect();
+
+    let mut rng = SplitMix64(0x2026_03ca);
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(3);
+    for _comp in 0..3 {
+        let mut q: Vec<f64> = (0..dim).map(|_| rng.next_f64() - 0.5).collect();
+        orthonormalize(&mut q, &basis);
+        for _ in 0..28 {
+            // Multiply by covariance matrix X^T X: w = sum_i (x_i · q) * x_i
+            let mut w = centered
+                .par_iter()
+                .fold(
+                    || vec![0.0f64; dim],
+                    |mut acc, row| {
+                        let proj: f64 = row.iter().zip(&q).map(|(a, b)| a * b).sum();
+                        for (dst, &val) in acc.iter_mut().zip(row) {
+                            *dst += proj * val;
+                        }
+                        acc
+                    },
+                )
+                .reduce(
+                    || vec![0.0f64; dim],
+                    |mut a, b| {
+                        for (dst, src) in a.iter_mut().zip(b) {
+                            *dst += src;
+                        }
+                        a
+                    },
+                );
+            if !orthonormalize(&mut w, &basis) {
+                break;
+            }
+            q = w;
+        }
+        basis.push(q);
+    }
+
+    let mut pts: Vec<Point> = centered
+        .par_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut p = [0.0f64; 3];
+            for k in 0..3 {
+                p[k] = row.iter().zip(&basis[k]).map(|(a, b)| a * b).sum();
+            }
+            // Tiny deterministic micro-offset so identical embeddings never collide on one pixel.
+            let mut r = SplitMix64(0x9e37_79b9_7f4a_7c15 ^ i as u64);
+            for coord in &mut p {
+                *coord += (r.next_f64() - 0.5) * 1e-4;
+            }
+            p
+        })
+        .collect();
+
+    // Scale to match the ForceAtlas2 characteristic spread so camera framing & zoom stay consistent.
+    let target_r = spread(n) * 3.2;
+    let rms = (pts.iter().map(|p| p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sum::<f64>() / n as f64).sqrt();
+    if rms > 1e-9 {
+        let scale = target_r / rms;
+        for p in &mut pts {
+            for coord in p {
+                *coord *= scale;
+            }
+        }
+    }
+    pts
+}
+
+fn orthonormalize(v: &mut [f64], basis: &[Vec<f64>]) -> bool {
+    for b in basis {
+        let proj: f64 = v.iter().zip(b).map(|(x, y)| x * y).sum();
+        for (x, &y) in v.iter_mut().zip(b) {
+            *x -= proj * y;
+        }
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm <= 1e-12 {
+        return false;
+    }
+    for x in v.iter_mut() {
+        *x /= norm;
+    }
+    true
 }
 
 /// Pinned nodes stay put; a new node starts at the weighted mean of its pinned
@@ -294,12 +431,12 @@ impl Octree {
         index
     }
 
-    fn repulsion(&self, body: usize, positions: &[Point], mass: &[f64]) -> Point {
-        self.repulsion_inner(Some(body), positions[body], mass[body], positions, mass)
+    fn repulsion(&self, body: usize, positions: &[Point], mass: &[f64], rep_scale: f64) -> Point {
+        self.repulsion_inner(Some(body), positions[body], mass[body], positions, mass, rep_scale)
     }
 
-    fn repulsion_at(&self, p: Point, body_mass: f64, positions: &[Point], mass: &[f64]) -> Point {
-        self.repulsion_inner(None, p, body_mass, positions, mass)
+    fn repulsion_at(&self, p: Point, body_mass: f64, positions: &[Point], mass: &[f64], rep_scale: f64) -> Point {
+        self.repulsion_inner(None, p, body_mass, positions, mass, rep_scale)
     }
 
     fn repulsion_inner(
@@ -309,8 +446,9 @@ impl Octree {
         body_mass: f64,
         positions: &[Point],
         mass: &[f64],
+        rep_scale: f64,
     ) -> Point {
-        let strength = REPULSION * body_mass;
+        let strength = rep_scale * body_mass;
         let mut force = [0.0; 3];
         let mut push = |d: Point, m: f64| {
             // |F| = strength * m / |d| along the unit vector, i.e. d * strength * m / |d|².
@@ -395,5 +533,30 @@ mod tests {
 
         fixed[2] = Some(positions[2]);
         assert_eq!(layout(&fixed, &springs), positions, "fully pinned input is returned as is");
+    }
+
+    #[test]
+    fn linlog_separates_clusters_and_pca_projects_embeddings_in_3d() {
+        let mut springs = clique(0..8);
+        springs.extend(clique(8..16));
+        springs.push(Spring { a: 0, b: 8, weight: 0.05 });
+        let linlog = layout_with(&[None; 16], &springs, true);
+        let (left, right) = linlog.split_at(8);
+        assert!(distance(centroid(left), centroid(right)) > 1.0);
+
+        let vecs = [
+            vec![1.0, 0.1, 0.0, 0.0],
+            vec![0.95, 0.15, 0.02, 0.0],
+            vec![0.0, 1.0, 0.1, 0.0],
+            vec![0.05, 0.96, 0.08, 0.0],
+            vec![0.0, 0.0, 1.0, 0.1],
+            vec![0.02, 0.04, 0.94, 0.15],
+        ];
+        let refs: Vec<&[f32]> = vecs.iter().map(Vec::as_slice).collect();
+        let projected = pca_3d(&refs);
+        assert_eq!(projected.len(), 6);
+        assert!(projected.iter().all(|p| p.iter().all(|v| v.is_finite())));
+        assert!(distance(projected[0], projected[1]) < distance(projected[0], projected[2]));
+        assert!(distance(projected[2], projected[3]) < distance(projected[2], projected[4]));
     }
 }

@@ -345,10 +345,10 @@ fn build_node_out(
     }
     var rgb = fogged(color.rgb, clip.w);
     if is_neighbor_node {
-        // Gentle luminous arrival flash when the highlight wave reaches the neighbor node.
+        // Gentle luminous arrival flash derived from the neighbor node's own hue.
         let pulse = sin(arrival * 3.14159265) * abs(globals.focus_anim.y);
-        let flash_col = select(vec3<f32>(1.0, 0.98, 0.92), globals.amber_light.rgb, globals.amber_light.w > 0.5);
-        rgb = mix(rgb, flash_col, clamp(0.14 * arrival + 0.36 * pulse, 0.0, 0.55));
+        let flash_col = select(vec3<f32>(0.99, 0.99, 1.0), rgb * 0.62, globals.amber_light.w > 0.5);
+        rgb = mix(rgb, flash_col, clamp(0.14 * arrival + 0.34 * pulse, 0.0, 0.52));
     }
     out.color = vec4<f32>(rgb, alpha);
     out.radius = eff_radius;
@@ -406,7 +406,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
             rgb = rgb + vec3<f32>(0.28 * bevel + 0.55 * core);
         }
         if in.emphasis > 0.5 {
-            rgb = mix(rgb, vec3<f32>(1.0, 0.97, 0.91), 0.45 * core + 0.18 * bevel);
+            rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.38 * core + 0.18 * bevel);
         }
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
@@ -454,7 +454,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
             rgb = rgb + in.color.rgb * (fresnel * 0.42) + vec3<f32>(0.85 * spec);
         }
         if in.emphasis > 0.5 {
-            rgb = mix(rgb, vec3<f32>(1.0, 0.97, 0.91), 0.25);
+            rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.22);
         }
         let alpha = in.color.a * coverage;
         return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha, alpha);
@@ -479,7 +479,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
             rgb = rgb + vec3<f32>(0.24 * bevel + 0.48 * core);
         }
         if in.emphasis > 0.5 {
-            rgb = mix(rgb, vec3<f32>(1.0, 0.97, 0.91), 0.35 * core + 0.20 * bevel);
+            rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.30 * core + 0.18 * bevel);
         }
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
@@ -569,7 +569,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         let white_hot = vec3<f32>(0.99, 0.98, 0.96);
         rgb = mix(in.color.rgb * (0.95 + 0.35 * inner_ring), white_hot, 0.78 * hot_core);
         if in.emphasis > 0.5 {
-            rgb = mix(rgb, vec3<f32>(1.0, 0.96, 0.86), 0.35);
+            rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.24);
         }
     }
     let alpha = in.color.a * coverage;
@@ -858,7 +858,7 @@ fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
         if moving > 0.01 && !perf_mode {
             let envelope = sin(clamp(wave_front, 0.0, 1.0) * 3.14159265);
             let crest = exp(-pow((in.along - wave_front) / 0.085, 2.0)) * envelope * moving;
-            let crest_col = select(vec3<f32>(1.0, 0.98, 0.92), globals.amber_light.rgb, is_light);
+            let crest_col = select(mix(rgb, vec3<f32>(1.0), 0.72), rgb * 0.55, is_light);
             rgb = mix(rgb, crest_col, clamp(crest * 0.82, 0.0, 0.88));
             alpha = min(alpha + crest * coverage * select(0.55, 0.65, is_light), 1.0);
         }
@@ -881,7 +881,7 @@ fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
         let wave = max(comet * 0.72, tip);
         let gate = select(step(0.62, fract(seed * 17.3)) * pulse_global * 0.55, 0.85 * pulse_global * smoothstep(0.75, 1.0, wave_front), focused);
         let boost = wave * gate;
-        let spark_col = select(vec3<f32>(0.98, 0.96, 0.92), globals.amber_light.rgb, is_light);
+        let spark_col = select(mix(rgb, vec3<f32>(1.0), 0.70), rgb * 0.55, is_light);
         rgb = mix(rgb, spark_col, boost * 0.65);
         alpha = min(alpha + boost * coverage * select(0.32, 0.48, focused), 1.0);
     }

@@ -468,6 +468,205 @@ impl Palette {
     }
 }
 
+/// Curated 5-stop authentic multi-accent palette tailored to each dark and light theme preset,
+/// used by `ColorPalette::ThemeMulti` so every theme expresses its full chromatic identity.
+pub const fn theme_multi_accents(preset: ThemePreset) -> [[u8; 3]; 5] {
+    match preset {
+        // ---------- Dark Themes ----------
+        ThemePreset::Obsidian => [
+            [88, 214, 202],   // electric teal
+            [114, 174, 248],  // cerulean
+            [182, 146, 248],  // amethyst
+            [244, 134, 168],  // coral rose
+            [244, 192, 114],  // warm gold
+        ],
+        ThemePreset::CatppuccinMocha => [
+            [148, 226, 213],  // Teal #94e2d5
+            [137, 180, 250],  // Blue #89b4fa
+            [203, 166, 247],  // Mauve #cba6f7
+            [243, 139, 168],  // Red/Pink #f38ba8
+            [250, 179, 135],  // Peach #fab387
+        ],
+        ThemePreset::TokyoNight => [
+            [115, 218, 202],  // Teal #73daca
+            [122, 162, 247],  // Blue #7aa2f7
+            [187, 154, 247],  // Purple #bb9af7
+            [247, 118, 142],  // Magenta/Red #f7768e
+            [224, 175, 104],  // Amber #e0af68
+        ],
+        ThemePreset::RosePine => [
+            [156, 207, 216],  // Foam #9ccfd8
+            [102, 168, 202],  // Pine light
+            [196, 167, 231],  // Iris #c4a7e7
+            [235, 111, 146],  // Love #eb6f92
+            [246, 193, 119],  // Gold #f6c177
+        ],
+        ThemePreset::Nord => [
+            [143, 188, 187],  // Frost Mint #8fbcbb
+            [129, 161, 193],  // Frost Blue #81a1c1
+            [180, 142, 173],  // Aurora Purple #b48ead
+            [191, 97, 106],   // Aurora Red #bf616a
+            [235, 203, 139],  // Aurora Yellow #ebcb8b
+        ],
+        ThemePreset::GruvboxDark => [
+            [142, 192, 124],  // Aqua #8ec07c
+            [131, 165, 152],  // Blue #83a598
+            [211, 134, 155],  // Purple #d3869b
+            [251, 73, 52],    // Red #fb4934
+            [250, 189, 47],   // Yellow #fabd2f
+        ],
+        ThemePreset::EverforestDark => [
+            [131, 192, 146],  // Aqua #83c092
+            [127, 187, 179],  // Blue #7fbbb3
+            [214, 153, 182],  // Purple #d699b6
+            [230, 126, 128],  // Red #e67e80
+            [219, 188, 127],  // Yellow #dbbc7f
+        ],
+        ThemePreset::Kanagawa => [
+            [122, 168, 159],  // Wave Aqua
+            [126, 156, 216],  // Crystal Blue
+            [149, 127, 184],  // Oni Violet
+            [228, 104, 118],  // Wave Red
+            [230, 195, 132],  // Carp Yellow
+        ],
+        ThemePreset::Dracula => [
+            [80, 250, 123],   // Green #50fa7b
+            [139, 233, 253],  // Cyan #8be9fd
+            [189, 147, 249],  // Purple #bd93f9
+            [255, 121, 198],  // Pink #ff79c6
+            [255, 184, 108],  // Orange #ffb86c
+        ],
+        ThemePreset::OneDarkPro => [
+            [86, 182, 194],   // Cyan #56b6c2
+            [97, 175, 239],   // Blue #61afef
+            [198, 120, 221],  // Purple #c678dd
+            [224, 108, 117],  // Red #e06c75
+            [229, 192, 123],  // Chalky #e5c07b
+        ],
+        ThemePreset::MidnightBlue => [
+            [91, 192, 190],   // Seafoam
+            [110, 168, 254],  // Sky Blue
+            [168, 139, 250],  // Violet
+            [244, 114, 182],  // Rose Pink
+            [244, 192, 120],  // Warm Gold
+        ],
+        ThemePreset::Abyss => [
+            [96, 210, 228],   // Abyssal Cyan
+            [94, 156, 246],   // Deep Sapphire
+            [166, 130, 248],  // Biolume Violet
+            [240, 116, 156],  // Coral Pink
+            [244, 182, 108],  // Amber Glow
+        ],
+        ThemePreset::Bioluminescent => [
+            [76, 224, 196],   // Biolume Teal
+            [84, 200, 245],   // Lagoon Blue
+            [164, 146, 252],  // Jellyfish Lavender
+            [250, 122, 174],  // Reef Magenta
+            [248, 186, 110],  // Phosphor Gold
+        ],
+        ThemePreset::Forest => [
+            [104, 214, 164],  // Emerald
+            [108, 196, 214],  // Creek Cyan
+            [164, 158, 232],  // Twilight Iris
+            [232, 138, 134],  // Wild Berry
+            [236, 186, 108],  // Sunbeam Ochre
+        ],
+        ThemePreset::Crimson => [
+            [240, 124, 146],  // Velvet Rose
+            [202, 136, 234],  // Orchid Plum
+            [126, 178, 236],  // Steel Sapphire
+            [118, 212, 196],  // Jade Mint
+            [242, 198, 126],  // Gilded Gold
+        ],
+
+        // ---------- Light Themes ----------
+        ThemePreset::Paper => [
+            [14, 138, 128],   // Ink Teal
+            [38, 102, 196],   // Cobalt Ink
+            [128, 72, 196],   // Plum Ink
+            [196, 68, 98],    // Carmine
+            [194, 120, 36],   // Warm Ochre
+        ],
+        ThemePreset::CatppuccinLatte => [
+            [23, 146, 153],   // Teal #179299
+            [30, 102, 245],   // Blue #1e66f5
+            [136, 57, 239],   // Mauve #8839ef
+            [210, 15, 57],    // Red #d20f39
+            [224, 112, 42],   // Peach
+        ],
+        ThemePreset::RosePineDawn => [
+            [40, 105, 131],   // Pine #286983
+            [86, 148, 159],   // Foam #56949f
+            [144, 122, 169],  // Iris #907aa9
+            [180, 99, 122],   // Love #b4637a
+            [234, 157, 52],   // Gold #ea9d34
+        ],
+        ThemePreset::EverforestLight => [
+            [53, 167, 124],   // Aqua
+            [58, 148, 197],   // Blue
+            [175, 100, 145],  // Purple
+            [216, 85, 82],    // Red
+            [210, 148, 20],   // Ochre
+        ],
+        ThemePreset::SolarizedLight => [
+            [42, 161, 152],   // Cyan
+            [38, 139, 210],   // Blue
+            [108, 113, 196],  // Violet
+            [211, 54, 130],   // Magenta
+            [181, 137, 0],    // Yellow
+        ],
+        ThemePreset::GruvboxLight => [
+            [66, 123, 88],    // Aqua
+            [7, 102, 120],    // Blue
+            [143, 63, 113],   // Purple
+            [157, 0, 6],      // Red
+            [181, 118, 20],   // Yellow
+        ],
+        ThemePreset::SageGreen => [
+            [56, 126, 102],   // Sage Emerald
+            [52, 118, 152],   // Slate Blue
+            [126, 94, 164],   // Wild Lavender
+            [188, 86, 98],    // Rosehip
+            [186, 124, 58],   // Honey Ochre
+        ],
+        ThemePreset::WarmMinimalism => [
+            [72, 122, 114],   // Slate Sage
+            [70, 108, 156],   // Denim Ink
+            [138, 92, 142],   // Muted Plum
+            [186, 86, 82],    // Sienna Rose
+            [192, 116, 70],   // Warm Clay
+        ],
+        ThemePreset::LavenderMist => [
+            [62, 138, 152],   // Mist Teal
+            [86, 106, 204],   // Periwinkle
+            [128, 86, 198],   // Soft Iris
+            [196, 88, 132],   // Dusty Rose
+            [202, 124, 68],   // Apricot
+        ],
+        ThemePreset::MutedTerracotta => [
+            [68, 128, 118],   // Eucalyptus
+            [68, 112, 158],   // Mineral Blue
+            [138, 86, 138],   // Fig
+            [196, 98, 66],    // Terracotta
+            [194, 138, 48],   // Ochre Gold
+        ],
+        ThemePreset::DustyPastels => [
+            [72, 138, 152],   // Sea Glass
+            [86, 116, 184],   // Powder Cobalt
+            [146, 102, 178],  // Dusty Lilac
+            [196, 104, 128],  // Rose Clay
+            [204, 128, 88],   // Dusty Peach
+        ],
+        ThemePreset::Mist => [
+            [24, 138, 146],   // Harbor Teal
+            [46, 108, 212],   // Mist Cobalt
+            [124, 86, 198],   // Indigo Violet
+            [196, 76, 112],   // Berry
+            [198, 102, 58],   // Copper
+        ],
+    }
+}
+
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }

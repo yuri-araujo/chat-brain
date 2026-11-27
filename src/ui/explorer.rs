@@ -18,7 +18,10 @@ use crate::graph::Graph;
 use crate::graph::insights::{self, format_compact, format_with_commas};
 use crate::importer::parser::Message;
 use crate::renderer;
-use crate::settings::{BackdropStyle, ColorMode, DateFormat, Display, FontPreset, NodeStyle, Settings, ThemePreset};
+use crate::settings::{
+    BackdropStyle, BrainStructure, ColorMode, ColorPalette, DateFormat, Display, FontPreset, LayoutEngine, NodeStyle,
+    Settings, ThemePreset,
+};
 use crate::wallpaper::{self, Monitor};
 
 const PREVIEW_CHARS: usize = 600;
@@ -146,6 +149,10 @@ pub struct Response {
     pub perf_changed: bool,
     /// Browser sync server settings changed (enabled/port/token).
     pub sync_changed: bool,
+    /// Live-morphable brain structure shape changed.
+    pub structure_changed: bool,
+    /// Base 3D layout engine changed (triggers background relayout).
+    pub layout_engine_changed: bool,
     /// Move the camera to this node.
     pub focus: Option<usize>,
     pub command: Option<Command>,
@@ -160,6 +167,8 @@ impl Response {
         self.font_changed |= other.font_changed;
         self.perf_changed |= other.perf_changed;
         self.sync_changed |= other.sync_changed;
+        self.structure_changed |= other.structure_changed;
+        self.layout_engine_changed |= other.layout_engine_changed;
         self.focus = other.focus.or(self.focus);
         self.command = other.command.or(self.command);
     }
@@ -354,12 +363,16 @@ impl Explorer {
         let area = input.area;
         let palette = input.palette;
         let (graph, conn) = (input.graph, input.conn);
-        let base_edge_inputs = |s: &Settings| (s.link_share.to_bits(), s.link_brightness.to_bits(), s.color_mode, s.theme);
+        let base_edge_inputs = |s: &Settings| {
+            (s.link_share.to_bits(), s.link_brightness.to_bits(), s.color_mode, s.color_palette, s.theme)
+        };
         let before_edges = base_edge_inputs(input.settings);
         let before_node_scale = input.settings.node_scale.to_bits();
         let before_theme = input.settings.theme;
         let before_font = input.settings.font;
         let before_perf = input.settings.performance_mode;
+        let before_structure = input.settings.structure;
+        let before_layout_engine = input.settings.layout_engine;
         let before_sync = (
             input.settings.browser_sync_enabled,
             input.settings.browser_sync_auto_capture,
@@ -588,6 +601,14 @@ impl Explorer {
         if before_perf != input.settings.performance_mode {
             response.perf_changed = true;
         }
+        if before_structure != input.settings.structure {
+            response.structure_changed = true;
+            response.base_edges_changed = true;
+            response.scene_changed = true;
+        }
+        if before_layout_engine != input.settings.layout_engine {
+            response.layout_engine_changed = true;
+        }
         if before_sync
             != (
                 input.settings.browser_sync_enabled,
@@ -639,18 +660,18 @@ impl Explorer {
             area.max.x - MARGIN
         };
         let free_w = right_edge - left_edge;
-        // Full bar ~470pt, compact bar ~260pt, minimal bar ~135pt.
+        // Full bar ~560pt, compact bar ~315pt, minimal bar ~135pt.
         if free_w < 130.0 {
             return;
         }
-        let compact = free_w < 535.0;
-        let minimal = free_w < 265.0;
+        let compact = free_w < 610.0;
+        let minimal = free_w < 310.0;
         let bar_half = if minimal {
             66.0
         } else if compact {
-            130.0
+            158.0
         } else {
-            268.0
+            302.0
         };
         let min_cx = left_edge + bar_half;
         let max_cx = (right_edge - bar_half).max(min_cx);
@@ -673,20 +694,24 @@ impl Explorer {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if !minimal {
-                                let mode_labels = if compact {
-                                    [
-                                        (ColorMode::Spectrum, "Spec", "Teal → Amber spectrum (1)"),
-                                        (ColorMode::Cluster, "Top", "Color by semantic cluster (2)"),
-                                        (ColorMode::Age, "Age", "Amber → Teal by date (3)"),
+                                let mode_labels: &[(ColorMode, &str, &str)] = if compact {
+                                    &[
+                                        (ColorMode::Spectrum, "Spec", "3D multi-stop spectrum (1)"),
+                                        (ColorMode::Cluster, "Top", "Color by semantic topic (2)"),
+                                        (ColorMode::Age, "Age", "Chronological gradient (3)"),
+                                        (ColorMode::HubHeat, "Hub", "Activity & hub heat map (4)"),
+                                        (ColorMode::TimeOfDay, "24h", "Local time of day (5)"),
                                     ]
                                 } else {
-                                    [
-                                        (ColorMode::Spectrum, "Spectrum", "Teal → Amber spectrum (1)"),
-                                        (ColorMode::Cluster, "Topics", "Color by semantic cluster (2)"),
-                                        (ColorMode::Age, "Age", "Amber → Teal by date (3)"),
+                                    &[
+                                        (ColorMode::Spectrum, "Spectrum", "3D multi-stop spectrum (1)"),
+                                        (ColorMode::Cluster, "Topics", "Color by semantic topic (2)"),
+                                        (ColorMode::Age, "Age", "Chronological gradient (3)"),
+                                        (ColorMode::HubHeat, "Hubs", "Activity & hub heat map (4)"),
+                                        (ColorMode::TimeOfDay, "Time", "Local time of day (5)"),
                                     ]
                                 };
-                                for (mode, label, tip) in mode_labels {
+                                for &(mode, label, tip) in mode_labels {
                                     let active = input.settings.color_mode == mode;
                                     if optical_pill_btn(ui, label, Some(palette.teal), active, palette)
                                         .on_hover_text(tip)
@@ -784,7 +809,8 @@ impl Explorer {
                         });
                         ui.add_space(4.0);
                         for (key, desc) in [
-                            ("1 · 2 · 3", "Spectrum / Topics / Age"),
+                            ("1 – 5", "Spectrum · Topics · Age · Hubs · Time"),
+                            ("C · G", "Color palette · Brain structure"),
                             ("S · B · T", "Node shape · Backdrop · Theme"),
                             ("P", "Performance mode (still frame)"),
                             ("Left drag", "Rotate (around selected node)"),
@@ -1085,8 +1111,17 @@ impl Explorer {
         }
 
         let date_fmt = input.settings.date_format;
-        // Smooth capsule color legend matching the active 3D node coloring mode.
-        match input.settings.color_mode {
+        let color_mode = input.settings.color_mode;
+        let color_palette = input.settings.color_palette;
+        let theme_preset = input.settings.theme;
+        let pal_name = color_palette.label().to_uppercase();
+        // Smooth capsule color legend matching the active 3D node coloring mode & palette.
+        let legend_sample = |t: f32| renderer::legend_color(color_mode, color_palette, theme_preset, t);
+        let first_rgb = legend_sample(0.0);
+        let last_rgb = legend_sample(1.0);
+        let first_col = Color32::from_rgb(first_rgb[0], first_rgb[1], first_rgb[2]);
+        let last_col = Color32::from_rgb(last_rgb[0], last_rgb[1], last_rgb[2]);
+        match color_mode {
             ColorMode::Age => {
                 let (min_t, max_t) = input.graph.time_span;
                 if max_t > min_t {
@@ -1095,26 +1130,29 @@ impl Explorer {
                         ui,
                         &super::format_date(min_t, date_fmt),
                         &super::format_date(max_t, date_fmt),
-                        palette.amber,
-                        palette.teal,
+                        first_col,
+                        last_col,
                         palette,
-                        |t| renderer::age_gradient_color(t, palette),
+                        legend_sample,
                     );
                 }
             }
             ColorMode::Spectrum => {
                 ui.add_space(4.0);
-                color_legend_strip(
-                    ui,
-                    "SPECTRUM",
-                    "COOL → WARM",
-                    palette.teal,
-                    palette.amber,
-                    palette,
-                    |t| renderer::dual_spectrum_color(t, palette),
-                );
+                color_legend_strip(ui, "3D SPECTRUM", &pal_name, first_col, last_col, palette, legend_sample);
             }
-            ColorMode::Cluster => {}
+            ColorMode::Cluster => {
+                ui.add_space(4.0);
+                color_legend_strip(ui, "TOPIC PALETTE", &pal_name, first_col, last_col, palette, legend_sample);
+            }
+            ColorMode::HubHeat => {
+                ui.add_space(4.0);
+                color_legend_strip(ui, "ISOLATED", "CORE HUBS", first_col, last_col, palette, legend_sample);
+            }
+            ColorMode::TimeOfDay => {
+                ui.add_space(4.0);
+                color_legend_strip(ui, "00:00 · NIGHT", "12:00 · 24:00", first_col, last_col, palette, legend_sample);
+            }
         }
 
         ui.add_space(8.0);
@@ -2312,6 +2350,20 @@ fn paint_theme_swatch(p: &egui::Painter, center_left: Pos2, preset: ThemePreset)
     p.circle_filled(Pos2::new(center_left.x + 21.0, center_left.y), 3.6, pal.amber);
 }
 
+/// Paints a compact 5-dot chromatic swatch previewing a `ColorPalette` under the active theme.
+fn paint_color_palette_swatch(p: &egui::Painter, center_left: Pos2, color_palette: ColorPalette, theme_preset: ThemePreset) {
+    let stops = renderer::palette_stops(color_palette, theme_preset);
+    for idx in 0..5 {
+        let t = idx as f32 / 4.0;
+        let [r, g, b] = renderer::multi_stop_oklch(t, &stops, false);
+        p.circle_filled(
+            Pos2::new(center_left.x + 3.5 + idx as f32 * 6.8, center_left.y),
+            3.1,
+            Color32::from_rgb(r, g, b),
+        );
+    }
+}
+
 /// Smooth, continuous vertex-colored capsule gradient legend (zero stepped segments)
 /// with clean two-column labels above so long dates never compress the gradient bar.
 fn color_legend_strip(
@@ -2746,15 +2798,56 @@ impl Explorer {
                         }
                     });
 
-                    let color_name = match settings.color_mode {
-                        ColorMode::Spectrum => "Dual-tone spectrum",
-                        ColorMode::Cluster => "By semantic topic",
-                        ColorMode::Age => "By conversation age",
-                    };
-                    labelled_combo(ui, "Node color", palette, color_name.to_owned(), 160.0, |ui| {
-                        ui.selectable_value(&mut settings.color_mode, ColorMode::Spectrum, "Dual-tone spectrum");
-                        ui.selectable_value(&mut settings.color_mode, ColorMode::Cluster, "By semantic topic");
-                        ui.selectable_value(&mut settings.color_mode, ColorMode::Age, "By conversation age");
+                    labelled_combo(ui, "Color mode", palette, settings.color_mode.label().to_owned(), 200.0, |ui| {
+                        for mode in ColorMode::ALL {
+                            ui.selectable_value(&mut settings.color_mode, mode, mode.label());
+                        }
+                    });
+
+                    ui.label(RichText::new("Color palette").font(FontId::proportional(12.2)).color(palette.ink));
+                    let active_theme = settings.theme;
+                    egui::ComboBox::from_id_salt("Color palette")
+                        .selected_text(
+                            RichText::new(settings.color_palette.label())
+                                .font(FontId::proportional(12.2))
+                                .color(palette.ink),
+                        )
+                        .width(ui.available_width())
+                        .height(240.0)
+                        .show_ui(ui, |ui| {
+                            for pal_opt in ColorPalette::ALL {
+                                let selected = settings.color_palette == pal_opt;
+                                let row_w = ui.available_width().max(200.0);
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
+                                let hov_t = ui.ctx().animate_bool_with_time_and_easing(
+                                    resp.id.with("hov"),
+                                    resp.hovered(),
+                                    ctx_anim(ui.ctx(), 0.12),
+                                    cubic_out,
+                                );
+                                let p = ui.painter();
+                                if selected {
+                                    p.rect(rect, 6.0, palette.subtle, Stroke::new(1.0, palette.line_strong), egui::StrokeKind::Inside);
+                                } else if hov_t > 0.01 {
+                                    p.rect_filled(rect, 6.0, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
+                                }
+                                let cy = rect.center().y;
+                                paint_color_palette_swatch(p, Pos2::new(rect.left() + 8.0, cy), pal_opt, active_theme);
+                                let font = FontId::new(12.0, if selected { theme::semibold() } else { FontFamily::Proportional });
+                                let col = if selected { palette.ink } else { lerp_color(palette.ink_muted, palette.ink, hov_t) };
+                                let g = p.layout_no_wrap(pal_opt.label().to_owned(), font, col);
+                                p.galley(Pos2::new(rect.left() + 48.0, cy - g.size().y * 0.5 - 0.3), g, col);
+                                if resp.clicked() {
+                                    settings.color_palette = pal_opt;
+                                    ui.close();
+                                }
+                            }
+                        });
+
+                    labelled_combo(ui, "Brain structure", palette, settings.structure.label().to_owned(), 240.0, |ui| {
+                        for shape in BrainStructure::ALL {
+                            ui.selectable_value(&mut settings.structure, shape, shape.label());
+                        }
                     });
 
                     labelled_combo(ui, "Node shape", palette, settings.node_style.label().to_owned(), 240.0, |ui| {
@@ -2970,12 +3063,27 @@ impl Explorer {
 
                 ui.add_space(4.0);
                 settings_card(ui, "graph", "GRAPH", &mut self.sec_graph_open, palette, |ui| {
+                    ui.add_enabled_ui(!busy_job, |ui| {
+                        labelled_combo(
+                            ui,
+                            "Base layout engine",
+                            palette,
+                            settings.layout_engine.label().to_owned(),
+                            150.0,
+                            |ui| {
+                                for engine in LayoutEngine::ALL {
+                                    ui.selectable_value(&mut settings.layout_engine, engine, engine.label());
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                         if ui
                             .add_enabled_ui(!busy_job, |ui| {
                                 bordered_action_btn(ui, "Relayout 3D", None, palette)
-                                    .on_hover_text("Clears pinned positions and runs a fresh 3D force layout")
+                                    .on_hover_text("Clears pinned positions and recomputes the base 3D layout using the selected engine")
                             })
                             .inner
                             .clicked()

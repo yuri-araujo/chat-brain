@@ -8,8 +8,8 @@ use std::f32::consts::{PI, TAU};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::graph::Graph;
-use crate::settings::{BackdropStyle, ColorMode, MAX_PITCH, NodeStyle, Settings, ThemePreset};
-use crate::ui::theme::Palette;
+use crate::settings::{BackdropStyle, BrainStructure, ColorMode, ColorPalette, MAX_PITCH, NodeStyle, Settings, ThemePreset};
+use crate::ui::theme::{self, Palette};
 use gpu::{EdgeInstance, Globals, NodeInstance};
 
 /// Vertical field of view.
@@ -341,7 +341,7 @@ pub struct Highlight<'a> {
 ///   pre-sorted descending edge prefix in O(visible_edges) instead of scanning all edges).
 /// - Scaled radii only multiply by `node_scale` without touching edges or colors.
 pub struct SceneCache {
-    color_key: (ColorMode, ThemePreset),
+    color_key: (ColorMode, ColorPalette, ThemePreset, BrainStructure),
     link_share_bits: u32,
     node_scale_bits: u32,
     pub threshold: f32,
@@ -356,14 +356,19 @@ pub struct SceneCache {
 }
 
 impl SceneCache {
-    pub fn update<'a>(cache: &'a mut Option<Self>, graph: &Graph, settings: &Settings) -> &'a Self {
-        let color_key = (settings.color_mode, settings.theme);
+    pub fn update<'a>(
+        cache: &'a mut Option<Self>,
+        graph: &Graph,
+        color_positions: &[[f32; 3]],
+        settings: &Settings,
+    ) -> &'a Self {
+        let color_key = (settings.color_mode, settings.color_palette, settings.theme, settings.structure);
         let link_bits = settings.link_share.to_bits();
         let scale_bits = settings.node_scale.to_bits();
 
         match cache {
             None => {
-                let (colors, cluster_colors) = compute_colors(graph, settings);
+                let (colors, cluster_colors) = compute_colors(graph, color_positions, settings);
                 let (threshold, visible_count, base_radii, is_hub) = compute_topology(graph, settings.link_share);
                 let radii = base_radii.iter().map(|&r| r * settings.node_scale).collect();
                 *cache = Some(Self {
@@ -381,7 +386,7 @@ impl SceneCache {
             }
             Some(c) => {
                 if c.color_key != color_key {
-                    let (colors, cluster_colors) = compute_colors(graph, settings);
+                    let (colors, cluster_colors) = compute_colors(graph, color_positions, settings);
                     c.colors = colors;
                     c.cluster_colors = cluster_colors;
                     c.color_key = color_key;
@@ -410,17 +415,20 @@ impl SceneCache {
     }
 }
 
-fn compute_colors(graph: &Graph, settings: &Settings) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
+fn compute_colors(graph: &Graph, color_positions: &[[f32; 3]], settings: &Settings) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
     let palette = Palette::of(settings.theme);
+    let stops = palette_stops(settings.color_palette, settings.theme);
     let cluster_colors: Vec<[u8; 3]> = graph
         .clusters
         .iter()
-        .map(|c| cluster_palette_color(c.hue_slot, palette))
+        .map(|c| cluster_palette_color(c.hue_slot, &stops, settings.color_palette, palette.is_light))
         .collect();
     let colors = match settings.color_mode {
-        ColorMode::Spectrum => spectrum_colors(graph, palette),
-        ColorMode::Cluster => cluster_node_colors(graph, &cluster_colors, palette.is_light),
-        ColorMode::Age => age_colors(graph, palette),
+        ColorMode::Spectrum => spectrum_colors(color_positions, &stops, palette.is_light),
+        ColorMode::Cluster => cluster_node_colors(graph, color_positions, &cluster_colors, palette.is_light),
+        ColorMode::Age => age_colors(graph, &stops),
+        ColorMode::HubHeat => hub_heat_colors(graph, &stops),
+        ColorMode::TimeOfDay => time_of_day_colors(graph, &stops),
     };
     (colors, cluster_colors)
 }
@@ -457,6 +465,8 @@ pub struct Scene {
     pub focus_edges: Vec<EdgeInstance>,
     /// World-space radius per node index, for hit testing.
     pub radii: Vec<f32>,
+    /// Per-node base sRGB color, matching the active color mode & palette.
+    pub node_colors: Vec<[u8; 3]>,
     /// Per-cluster display color, matching the rendered nodes.
     pub cluster_colors: Vec<[u8; 3]>,
     pub visible_edges: usize,
@@ -556,7 +566,11 @@ pub fn build_interactive_scene(
 ) -> Scene {
     let n = graph.nodes.len();
     let palette = Palette::of(settings.theme);
-    let focus_rgb = palette.amber_rgb;
+    let focus_rgb = highlight
+        .focus
+        .and_then(|i| cache.colors.get(i).copied())
+        .map(|base| highlight_rgb(base, palette.is_light))
+        .unwrap_or(palette.teal_rgb);
 
     let time_active = |i: usize| -> bool {
         highlight.time_window.is_none_or(|(lo, hi)| {
@@ -598,7 +612,8 @@ pub fn build_interactive_scene(
             neighbor_of_focus[other] = true;
             let strength = ((sim - cache.threshold) / range).clamp(0.0, 1.0);
             let alpha = ((0.64 + 0.34 * strength).clamp(0.0, 1.0) * 255.0) as u8;
-            let other_tint = blend_rgb(focus_rgb, cache.colors[other], 0.35);
+            let other_hi = highlight_rgb(cache.colors[other], palette.is_light);
+            let other_tint = blend_rgb(focus_rgb, other_hi, 0.55);
             let seed = edge_pulse_seed(focus.min(other) as u32, focus.max(other) as u32);
             focus_edges.push(EdgeInstance {
                 a: graph.nodes[focus].position,
@@ -671,8 +686,24 @@ pub fn build_interactive_scene(
         solid,
         focus_edges,
         radii: cache.radii.clone(),
+        node_colors: cache.colors.clone(),
         cluster_colors: cache.cluster_colors.clone(),
         visible_edges,
+    }
+}
+
+/// Derives a vivid, luminous hover/focus highlight directly from a node's own hue in OKLCH:
+/// lifts lightness & chroma on dark themes, deepens & saturates for crisp ink contrast on light themes.
+pub fn highlight_rgb(base: [u8; 3], is_light: bool) -> [u8; 3] {
+    let (l, c, h) = rgb_to_oklch(base);
+    if is_light {
+        let next_l = (l - 0.08).clamp(0.30, 0.54);
+        let next_c = (c * 1.28).clamp(0.11, 0.24);
+        oklch_to_rgb(next_l, next_c, h)
+    } else {
+        let next_l = (l + 0.11).clamp(0.76, 0.94);
+        let next_c = (c * 1.22).clamp(0.11, 0.24);
+        oklch_to_rgb(next_l, next_c, h)
     }
 }
 
@@ -687,25 +718,105 @@ fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [0, 1, 2].map(|k| (f32::from(a[k]) * (1.0 - t) + f32::from(b[k]) * t).round() as u8)
 }
 
-/// Smooth perceptual OKLCH gradient between the active theme's dual accents (`teal_rgb` → `amber_rgb`),
-/// preserving vibrant midtones without arbitrary off-palette blue/purple shifts.
-pub fn dual_spectrum_color(t: f32, palette: Palette) -> [u8; 3] {
+/// Returns the curated sRGB color stops for `color_palette`, adapted cleanly for light vs. dark themes.
+pub fn palette_stops(color_palette: ColorPalette, theme_preset: ThemePreset) -> Vec<[u8; 3]> {
+    let pal = Palette::of(theme_preset);
+    let light = pal.is_light;
+    match color_palette {
+        ColorPalette::ThemeMulti => theme::theme_multi_accents(theme_preset).to_vec(),
+        ColorPalette::ThemeDual => vec![pal.teal_rgb, pal.amber_rgb],
+        ColorPalette::Prismatic => {
+            if light {
+                vec![[14, 146, 132], [34, 108, 206], [122, 70, 204], [194, 54, 132], [208, 86, 56], [192, 132, 22]]
+            } else {
+                vec![[74, 218, 200], [98, 174, 250], [176, 134, 252], [242, 114, 184], [252, 138, 116], [248, 202, 108]]
+            }
+        }
+        ColorPalette::Aurora => {
+            if light {
+                vec![[26, 152, 102], [22, 138, 174], [72, 88, 198], [146, 68, 194], [196, 66, 118]]
+            } else {
+                vec![[82, 224, 162], [88, 212, 240], [124, 142, 250], [198, 126, 246], [246, 126, 174]]
+            }
+        }
+        ColorPalette::Nebula => {
+            if light {
+                vec![[64, 78, 192], [132, 58, 176], [194, 48, 82], [206, 98, 42], [188, 136, 24]]
+            } else {
+                vec![[112, 128, 246], [178, 106, 226], [238, 92, 128], [248, 146, 92], [250, 212, 122]]
+            }
+        }
+        ColorPalette::Botanical => {
+            if light {
+                vec![[76, 136, 68], [34, 142, 108], [34, 132, 152], [182, 132, 34], [192, 84, 58]]
+            } else {
+                vec![[132, 206, 124], [92, 210, 168], [92, 198, 214], [232, 188, 104], [234, 130, 102]]
+            }
+        }
+        ColorPalette::Cyber => {
+            if light {
+                vec![[12, 148, 168], [40, 92, 212], [120, 56, 206], [204, 44, 140], [198, 122, 24]]
+            } else {
+                vec![[68, 232, 244], [94, 148, 255], [172, 110, 255], [255, 102, 196], [255, 196, 96]]
+            }
+        }
+    }
+}
+
+/// Smooth perceptual OKLCH interpolation between two sRGB colors with chroma preservation.
+fn oklch_lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
-    let (l0, c0, h0) = rgb_to_oklch(palette.teal_rgb);
-    let (l1, c1, h1) = rgb_to_oklch(palette.amber_rgb);
-    // Interpolate along the shortest angular arc on the OKLCH hue wheel.
+    let (l0, c0, h0) = rgb_to_oklch(a);
+    let (l1, c1, h1) = rgb_to_oklch(b);
     let mut dh = (h1 - h0).rem_euclid(TAU);
     if dh > PI {
         dh -= TAU;
     }
     let l = l0 + (l1 - l0) * t;
-    // Keep chroma lively through the midpoint so complementary accents never look muddy gray.
     let arch = 4.0 * t * (1.0 - t);
     let c_lin = c0 + (c1 - c0) * t;
     let c_min = c0.min(c1).max(0.08);
     let c = c_lin.max(c_min * (0.85 + 0.22 * arch));
     let h = h0 + dh * t;
     oklch_to_rgb(l, c, h)
+}
+
+/// Smoothly samples a multi-stop palette in OKLCH; when `cyclic` is true, wraps seamlessly
+/// from the last stop back to the first stop with zero seam.
+pub fn multi_stop_oklch(t: f32, stops: &[[u8; 3]], cyclic: bool) -> [u8; 3] {
+    if stops.is_empty() {
+        return [90, 209, 200];
+    }
+    if stops.len() == 1 {
+        return stops[0];
+    }
+    if cyclic {
+        let u = t.rem_euclid(1.0);
+        let scaled = u * stops.len() as f32;
+        let idx = (scaled.floor() as usize) % stops.len();
+        let next = (idx + 1) % stops.len();
+        oklch_lerp_rgb(stops[idx], stops[next], scaled.fract())
+    } else {
+        let u = t.clamp(0.0, 1.0);
+        let spans = (stops.len() - 1) as f32;
+        let scaled = u * spans;
+        let idx = (scaled.floor() as usize).min(stops.len() - 2);
+        let frac = (scaled - idx as f32).clamp(0.0, 1.0);
+        oklch_lerp_rgb(stops[idx], stops[idx + 1], frac)
+    }
+}
+
+/// Public helper so UI color legends match the 3D nodes across every mode and palette.
+pub fn legend_color(mode: ColorMode, color_palette: ColorPalette, theme_preset: ThemePreset, t: f32) -> [u8; 3] {
+    let stops = palette_stops(color_palette, theme_preset);
+    let is_light = Palette::of(theme_preset).is_light;
+    match mode {
+        ColorMode::Spectrum => multi_stop_oklch(t, &stops, true),
+        ColorMode::Cluster => cluster_palette_color(t, &stops, color_palette, is_light),
+        ColorMode::Age => multi_stop_oklch(t, &stops, false),
+        ColorMode::HubHeat => multi_stop_oklch(t, &stops, false),
+        ColorMode::TimeOfDay => multi_stop_oklch(t, &stops, true),
+    }
 }
 
 /// Converts sRGB `[u8; 3]` to OKLCH `(lightness 0..1, chroma, hue_rad)`.
@@ -731,70 +842,85 @@ fn rgb_to_oklch(rgb: [u8; 3]) -> (f32, f32, f32) {
     (ok_l, c, h)
 }
 
-/// Maps every node smoothly along the luminous jewel spectrum across the 3D manifold.
-fn spectrum_colors(graph: &Graph, palette: Palette) -> Vec<[u8; 3]> {
-    if graph.nodes.is_empty() {
+/// True 3D angular + radial spectrum across the brain manifold: azimuth sweeps smoothly around
+/// the active multi-stop OKLCH palette, while elevation and radial depth add sculptural shading.
+fn spectrum_colors(positions: &[[f32; 3]], stops: &[[u8; 3]], is_light: bool) -> Vec<[u8; 3]> {
+    if positions.is_empty() {
         return Vec::new();
     }
-    let positions = graph.positions();
-    let bounds = Bounds::of(&positions);
+    let bounds = Bounds::of(positions);
     let r = bounds.radius.max(1e-3);
-    // Precompute a 256-entry OKLCH gradient LUT once instead of converting RGB->OKLCH->RGB per node.
-    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| dual_spectrum_color(i as f32 / 255.0, palette));
+    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| multi_stop_oklch(i as f32 / 255.0, stops, true));
     positions
         .iter()
         .map(|p| {
-            let dx = (p[0] - bounds.center[0]) * 0.82 + (p[2] - bounds.center[2]) * 0.57;
-            let t = (dx / (r * 1.45) + 0.5).clamp(0.0, 1.0);
-            let base = lut[(t * 255.0).round() as usize];
+            let dx = (p[0] - bounds.center[0]) / r;
             let dy = (p[1] - bounds.center[1]) / r;
-            let lift = if palette.is_light { 1.0 - 0.08 * dy } else { 1.0 + 0.08 * dy };
+            let dz = (p[2] - bounds.center[2]) / r;
+            let rad = (dx * dx + dy * dy + dz * dz).sqrt().clamp(0.0, 1.2);
+            // Smooth cyclic azimuth with a gentle vertical & radial harmonic twist so distinct
+            // 3D regions, lobes, and spiral arms each carry an unmistakable chromatic identity.
+            let azimuth = dz.atan2(dx) / TAU + 0.5;
+            let t = (azimuth + 0.10 * dy + 0.06 * rad).rem_euclid(1.0);
+            let base = lut[((t * 255.0).round() as usize).min(255)];
+            let depth_mod = 0.09 * dy + 0.07 * (0.55 - rad);
+            let lift = if is_light { 1.0 - depth_mod } else { 1.0 + depth_mod };
             base.map(|ch| (f32::from(ch) * lift).clamp(0.0, 255.0).round() as u8)
         })
         .collect()
 }
 
-/// High-clarity OKLCH jewel palette per semantic cluster (electric teal, sky, sapphire,
-/// amethyst, rose-quartz, warm gold).
-pub fn cluster_palette_color(slot: f32, palette: Palette) -> [u8; 3] {
-    let (l, c) = if palette.is_light { (0.50, 0.135) } else { (0.80, 0.140) };
-    let hue_deg = (165.0 + slot.fract() * 210.0) % 360.0;
-    oklch_to_rgb(l, c, hue_deg.to_radians())
+/// Distinct perceptual cluster color: uses the full 360° OKLCH wheel for `ThemeDual`, or
+/// samples cyclically across the active multi-stop `ColorPalette`.
+pub fn cluster_palette_color(slot: f32, stops: &[[u8; 3]], color_palette: ColorPalette, is_light: bool) -> [u8; 3] {
+    if color_palette == ColorPalette::ThemeDual {
+        let (l, c) = if is_light { (0.50, 0.145) } else { (0.80, 0.145) };
+        let hue_deg = (165.0 + slot.fract() * 360.0) % 360.0;
+        oklch_to_rgb(l, c, hue_deg.to_radians())
+    } else {
+        multi_stop_oklch(slot.fract(), stops, true)
+    }
 }
 
-fn cluster_node_colors(graph: &Graph, cluster_colors: &[[u8; 3]], is_light: bool) -> Vec<[u8; 3]> {
+fn cluster_node_colors(
+    graph: &Graph,
+    positions: &[[f32; 3]],
+    cluster_colors: &[[u8; 3]],
+    is_light: bool,
+) -> Vec<[u8; 3]> {
     if graph.nodes.is_empty() {
         return Vec::new();
     }
-    let bounds = Bounds::of(&graph.positions());
-    let max_h = graph
-        .nodes
+    let bounds = Bounds::of(positions);
+    let max_h = positions
         .iter()
-        .map(|n| (n.position[1] - bounds.center[1]).abs())
+        .map(|p| (p[1] - bounds.center[1]).abs())
         .fold(1e-6f32, f32::max);
-    graph
-        .nodes
+    let max_deg = (0..graph.nodes.len()).map(|i| graph.adjacency_of(i).len()).max().unwrap_or(1).max(1) as f32;
+    positions
         .iter()
         .enumerate()
-        .map(|(i, node)| {
+        .map(|(i, p)| {
             let base = graph
                 .node_cluster
                 .get(i)
                 .and_then(|&cid| cluster_colors.get(cid))
                 .copied()
                 .unwrap_or([90, 209, 200]);
-            let dy = (node.position[1] - bounds.center[1]) / max_h;
-            let lift = if is_light { 1.0 - 0.08 * dy } else { 1.0 + 0.08 * dy };
+            let dy = (p[1] - bounds.center[1]) / max_h;
+            let deg_norm = (graph.adjacency_of(i).len() as f32 / max_deg).sqrt();
+            let shade = 0.08 * dy + 0.06 * (deg_norm - 0.35);
+            let lift = if is_light { 1.0 - shade } else { 1.0 + shade };
             base.map(|ch| (f32::from(ch) * lift).clamp(0.0, 255.0).round() as u8)
         })
         .collect()
 }
 
-/// Editorial Age gradient: Warm Amber for earliest memories → crisp Teal for newest conversations.
-fn age_colors(graph: &Graph, palette: Palette) -> Vec<[u8; 3]> {
+/// Multi-stop chronological gradient from earliest conversations (`0.0`) to newest (`1.0`).
+fn age_colors(graph: &Graph, stops: &[[u8; 3]]) -> Vec<[u8; 3]> {
     let (min, max) = graph.time_span;
     let span = (max - min).max(1.0);
-    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| age_gradient_color(i as f32 / 255.0, palette));
+    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| multi_stop_oklch(i as f32 / 255.0, stops, false));
     graph
         .nodes
         .iter()
@@ -805,9 +931,45 @@ fn age_colors(graph: &Graph, palette: Palette) -> Vec<[u8; 3]> {
         .collect()
 }
 
-/// Public helper so the UI age legend matches the 3D nodes exactly (0.0 = oldest Amber, 1.0 = newest Teal).
-pub fn age_gradient_color(t: f32, palette: Palette) -> [u8; 3] {
-    dual_spectrum_color(1.0 - t.clamp(0.0, 1.0), palette)
+/// Connectivity & Hub heat map: quiet niche conversations cool at stop 0, central dense hubs
+/// burn bright at the hottest final stop.
+fn hub_heat_colors(graph: &Graph, stops: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let n = graph.nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| multi_stop_oklch(i as f32 / 255.0, stops, false));
+    let degrees: Vec<usize> = (0..n).map(|i| graph.adjacency_of(i).len()).collect();
+    let max_deg = degrees.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&i| degrees[i]);
+    let mut rank_t = vec![0.0f32; n];
+    let denom = (n.saturating_sub(1)).max(1) as f32;
+    for (rank, &idx) in order.iter().enumerate() {
+        rank_t[idx] = rank as f32 / denom;
+    }
+    (0..n)
+        .map(|i| {
+            let rel = (degrees[i] as f32 / max_deg).sqrt();
+            let t = (0.45 * rank_t[i] + 0.55 * rel).clamp(0.0, 1.0);
+            lut[(t * 255.0).round() as usize]
+        })
+        .collect()
+}
+
+/// Cyclic 24-hour local-time coloring (00:00 midnight → 06:00 dawn → 12:00 midday → 18:00 dusk).
+fn time_of_day_colors(graph: &Graph, stops: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let lut: [[u8; 3]; 256] = std::array::from_fn(|i| multi_stop_oklch(i as f32 / 255.0, stops, true));
+    let offset = graph.local_utc_offset_secs as f64;
+    graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let local_sec = (node.create_time + offset).rem_euclid(86_400.0);
+            let t = (local_sec / 86_400.0).clamp(0.0, 1.0) as f32;
+            lut[((t * 255.0).round() as usize).min(255)]
+        })
+        .collect()
 }
 
 /// Converts OKLCH (lightness `0..1`, chroma `0..~0.3`, hue in radians) to sRGB `[u8; 3]`.
@@ -985,7 +1147,8 @@ mod tests {
 
         let settings = Settings { link_share: 1.0, ..Settings::default() };
         let mut cache = None;
-        let cache_ref = SceneCache::update(&mut cache, &graph, &settings);
+        let positions = graph.positions();
+        let cache_ref = SceneCache::update(&mut cache, &graph, &positions, &settings);
 
         // Static time filter with NO hover focus: filtered-out nodes MUST have emphasis == 0.0 (never -1.0!)
         // so `dim_blend = 0.0` never pops them back to 100% opaque.
@@ -1006,5 +1169,18 @@ mod tests {
         assert!(focus_scene.focus_edges.iter().all(|e| e.pulse_seed >= 10.0));
         let solid = focus_scene.solid as usize;
         assert!(focus_scene.nodes[solid..].iter().all(|n| n.emphasis == -1.0));
+
+        // Every ColorMode × ColorPalette combination produces valid colors and multi-stop palettes
+        // cover distinct hues across the manifold.
+        for mode in ColorMode::ALL {
+            for pal in ColorPalette::ALL {
+                let s = Settings { color_mode: mode, color_palette: pal, ..settings.clone() };
+                let c = SceneCache::update(&mut cache, &graph, &positions, &s);
+                assert_eq!(c.colors.len(), graph.nodes.len());
+                let sample_a = legend_color(mode, pal, s.theme, 0.1);
+                let sample_b = legend_color(mode, pal, s.theme, 0.7);
+                assert_ne!(sample_a, sample_b, "{mode:?} / {pal:?} legend should vary across range");
+            }
+        }
     }
 }

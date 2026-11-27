@@ -99,11 +99,17 @@ impl Overlay<'_> {
             let breath = if self.performance_mode { 0.5 } else { 0.5 + 0.5 * (self.time * 2.2).sin() };
             let lock_expand = (1.0 - lock_t) * 14.0;
             let outer_r = base_r + 6.0 + 2.0 * breath + lock_expand;
-            let [ar, ag, ab] = self.palette.amber_rgb;
-            let ring_col = Color32::from_rgba_unmultiplied(ar, ag, ab, ((150.0 + 70.0 * (1.0 - breath)) * lock_t) as u8);
+            let [sr, sg, sb] = self
+                .scene
+                .node_colors
+                .get(sel)
+                .copied()
+                .map(|c| renderer::highlight_rgb(c, self.palette.is_light))
+                .unwrap_or(self.palette.amber_rgb);
+            let ring_col = Color32::from_rgba_unmultiplied(sr, sg, sb, ((150.0 + 70.0 * (1.0 - breath)) * lock_t) as u8);
             painter.circle_stroke(center, outer_r, Stroke::new(1.0, ring_col));
             // 4 crisp cardinal micro-ticks outside the ring.
-            let tick_col = Color32::from_rgba_unmultiplied(ar, ag, ab, (215.0 * lock_t) as u8);
+            let tick_col = Color32::from_rgba_unmultiplied(sr, sg, sb, (215.0 * lock_t) as u8);
             for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 let p0 = center + Vec2::new(dx, dy) * (outer_r + 1.5);
                 let p1 = center + Vec2::new(dx, dy) * (outer_r + 5.0);
@@ -136,11 +142,17 @@ impl Overlay<'_> {
             ) / ppp
                 + 4.0
                 + (1.0 - hover_t) * 5.0;
-            let [tr, tg, tb] = self.palette.teal_rgb;
+            let [hr, hg, hb] = self
+                .scene
+                .node_colors
+                .get(hov)
+                .copied()
+                .map(|c| renderer::highlight_rgb(c, self.palette.is_light))
+                .unwrap_or(self.palette.teal_rgb);
             painter.circle_stroke(
                 center,
                 r,
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(tr, tg, tb, (195.0 * hover_t) as u8)),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(hr, hg, hb, (195.0 * hover_t) as u8)),
             );
         }
 
