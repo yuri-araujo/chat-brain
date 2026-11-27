@@ -516,6 +516,17 @@ pub fn apply_preset(ctx: &egui::Context, preset: ThemePreset) {
     ctx.set_visuals_of(egui_theme, visuals(p));
 }
 
+/// Switches egui's built-in and custom transition durations off in Performance Mode so the app
+/// renders pure still frames with zero idle repaint loops.
+pub fn apply_performance_mode(ctx: &egui::Context, enabled: bool) {
+    let anim = if enabled { 0.0 } else { 0.16 };
+    for theme in [Theme::Dark, Theme::Light] {
+        ctx.style_mut_of(theme, |style| {
+            style.animation_time = anim;
+        });
+    }
+}
+
 /// Candidate directories for bundled `assets/fonts/` and system/user fonts.
 fn font_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();

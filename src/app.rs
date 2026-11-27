@@ -256,8 +256,104 @@ struct View {
     last_anim: Option<Instant>,
     theme_colors: ThemeColors,
     last_theme_blend: Option<Instant>,
+    focus_anim: FocusAnim,
+    /// Frozen shader clock used while Performance Mode is active so the frame is 100% still.
+    frozen_time: f32,
     power_paused: bool,
     last_power_check: Instant,
+}
+
+/// Drives smooth outward (connect) and inward (disconnect) connection highlight trajectory waves
+/// whenever a node is hovered, unhovered, selected, or switched.
+struct FocusAnim {
+    /// Node currently rendered as focused in the GPU scene (kept alive while retracting!).
+    active: Option<usize>,
+    /// Linear wave progress in `0.0..=1.0`.
+    progress: f32,
+    /// `true` while traveling outward to neighbor nodes, `false` while retracting back.
+    connecting: bool,
+    last_frame: Option<Instant>,
+}
+
+impl FocusAnim {
+    fn new() -> Self {
+        Self { active: None, progress: 0.0, connecting: false, last_frame: None }
+    }
+
+    /// Advances the trajectory wave toward `desired`; returns `(still_moving, scene_dirty, shader_uniform)`.
+    fn step(&mut self, desired: Option<usize>, animate: bool, perf_mode: bool, now: Instant) -> (bool, bool, [f32; 4]) {
+        let perf_f = if perf_mode { 1.0 } else { 0.0 };
+        if !animate || perf_mode {
+            let changed = self.active != desired;
+            self.active = desired;
+            self.progress = if desired.is_some() { 1.0 } else { 0.0 };
+            self.connecting = desired.is_some();
+            self.last_frame = None;
+            let dim = if desired.is_some() { 1.0 } else { 0.0 };
+            return (false, changed, [1.0, 0.0, dim, perf_f]);
+        }
+
+        let dt = self.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
+        let mut scene_dirty = false;
+        let mut still_moving = false;
+        let mut wave_dir = 0.0f32;
+
+        if self.active == desired {
+            if self.active.is_some() {
+                self.connecting = true;
+                if self.progress < 1.0 {
+                    // Outward connect sweep (~340ms): radiates smoothly from node -> neighbors.
+                    self.progress = (self.progress + dt / 0.34).min(1.0);
+                    still_moving = self.progress < 1.0;
+                    wave_dir = if still_moving { 1.0 } else { 0.0 };
+                }
+            } else {
+                self.progress = 0.0;
+                self.connecting = false;
+            }
+        } else if self.active.is_none() {
+            // Fresh hover/selection from idle: switch scene to new node & launch outward wave from 0.
+            self.active = desired;
+            self.progress = 0.0;
+            self.connecting = true;
+            scene_dirty = true;
+            still_moving = true;
+            wave_dir = 1.0;
+        } else {
+            // Unhovering or switching to another node: retract current highlight back along the edges!
+            self.connecting = false;
+            let retract_dur = if desired.is_some() { 0.14 } else { 0.26 };
+            self.progress = (self.progress - dt / retract_dur).max(0.0);
+            if self.progress <= 0.0 {
+                // Retract finished: release focus (or immediately launch connect wave on new node).
+                self.active = desired;
+                self.progress = 0.0;
+                self.connecting = desired.is_some();
+                scene_dirty = true;
+                still_moving = desired.is_some();
+                wave_dir = if desired.is_some() { 1.0 } else { 0.0 };
+            } else {
+                still_moving = true;
+                wave_dir = -1.0;
+            }
+        }
+
+        self.last_frame = still_moving.then_some(now);
+
+        let p = self.progress.clamp(0.0, 1.0);
+        // Smooth cubic ease-out on connect, smooth sine/cubic ease on disconnect.
+        let eased = if self.connecting {
+            1.0 - (1.0 - p).powi(3)
+        } else {
+            p * p * (3.0 - 2.0 * p)
+        };
+        let dim_blend = if self.active.is_some() {
+            (eased * 1.35).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (still_moving, scene_dirty, [eased, wave_dir, dim_blend, perf_f])
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -774,6 +870,13 @@ impl ApplicationHandler for App {
                             BackdropStyle::Minimal => BackdropStyle::Orbs,
                         };
                     }
+                    Key::Character("p" | "P") => {
+                        shared.settings.performance_mode = !shared.settings.performance_mode;
+                        theme::apply_performance_mode(&view.egui_ctx, shared.settings.performance_mode);
+                        if shared.settings.performance_mode {
+                            view.stop_all_animations();
+                        }
+                    }
                     Key::Character("+" | "=") => view.zoom_by(pane, 1.5, middle),
                     Key::Character("-" | "_") => view.zoom_by(pane, 1.0 / 1.5, middle),
                     _ => return,
@@ -887,6 +990,7 @@ impl View {
 
         let egui_ctx = egui::Context::default();
         theme::install(&egui_ctx, shared.settings.theme, shared.settings.font);
+        theme::apply_performance_mode(&egui_ctx, shared.settings.performance_mode);
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -923,6 +1027,8 @@ impl View {
             last_anim: None,
             theme_colors: ThemeColors::from_palette(Palette::of(shared.settings.theme)),
             last_theme_blend: None,
+            focus_anim: FocusAnim::new(),
+            frozen_time: 0.0,
             power_paused: false,
             last_power_check: Instant::now() - POWER_CHECK_INTERVAL,
         };
@@ -968,6 +1074,18 @@ impl View {
         let i = self.active.min(self.panes.len() - 1);
         let shift = self.hud_shift_px(i, shared);
         self.panes[i].motion.shift_goal = Some(shift);
+    }
+
+    /// Halts all active camera inertia, focus waves, and theme blends when entering Performance Mode.
+    fn stop_all_animations(&mut self) {
+        self.last_anim = None;
+        self.last_theme_blend = None;
+        self.next_repaint = None;
+        for pane in &mut self.panes {
+            pane.motion.pan = [0.0; 2];
+            pane.motion.orbit = [0.0; 2];
+            pane.motion.last_frame = None;
+        }
     }
 
     fn whole_region(&self) -> Region {
@@ -1262,6 +1380,7 @@ impl View {
 
         let now = Instant::now();
         self.refresh_power_pause(&shared.settings, now);
+        let perf_mode = shared.settings.performance_mode;
         let interactive = self.mode != Mode::Wallpaper;
         let held = self.press.as_ref().filter(|p| p.dragging).map(|p| p.pane);
 
@@ -1269,20 +1388,43 @@ impl View {
         let mut camera_moving = false;
         if interactive {
             for (i, pane) in self.panes.iter_mut().enumerate() {
-                let dt = pane.motion.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
-                let still_moving = pane.motion.step(&mut pane.camera, dt, pane.region.size, held == Some(i), orbit_pivot);
-                pane.motion.last_frame = still_moving.then_some(now);
-                camera_moving |= still_moving;
+                if perf_mode {
+                    // Performance Mode: apply any camera goals immediately with zero trailing inertia frames.
+                    pane.motion.pan = [0.0; 2];
+                    pane.motion.orbit = [0.0; 2];
+                    if let Some(goal) = pane.motion.target_goal.take() {
+                        pane.camera.target = goal;
+                    }
+                    if let Some(goal) = pane.motion.shift_goal.take() {
+                        pane.camera.shift_px = goal;
+                    }
+                    if let Some(goal) = pane.motion.yaw_goal.take() {
+                        pane.camera.yaw = wrap_angle(goal);
+                    }
+                    if let Some(goal) = pane.motion.pitch_goal.take() {
+                        pane.camera.pitch = goal;
+                    }
+                    if (pane.camera.distance - pane.motion.distance_goal).abs() > 1e-4 {
+                        let factor = pane.camera.distance / pane.motion.distance_goal.max(1e-5);
+                        pane.camera.zoom_around(pane.motion.zoom_anchor, factor, pane.region.size);
+                    }
+                    pane.motion.last_frame = None;
+                } else {
+                    let dt = pane.motion.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
+                    let still_moving = pane.motion.step(&mut pane.camera, dt, pane.region.size, held == Some(i), orbit_pivot);
+                    pane.motion.last_frame = still_moving.then_some(now);
+                    camera_moving |= still_moving;
+                }
             }
             if camera_moving {
                 self.window.request_redraw();
             }
         }
 
-        let spin_active = shared.settings.spin && !self.power_paused;
-        let backdrop_active = shared.settings.backdrop.animates() && !self.power_paused;
-        let pulse_active = shared.settings.pulses && !self.power_paused;
-        let timeline_active = shared.explorer.timeline_playing;
+        let spin_active = !perf_mode && shared.settings.spin && !self.power_paused;
+        let backdrop_active = !perf_mode && shared.settings.backdrop.animates() && !self.power_paused;
+        let pulse_active = !perf_mode && shared.settings.pulses && !self.power_paused;
+        let timeline_active = !perf_mode && shared.explorer.timeline_playing;
         let ambient_animating = spin_active || backdrop_active || pulse_active || timeline_active;
 
         let anim_dt = if ambient_animating {
@@ -1306,13 +1448,29 @@ impl View {
             self.scene_dirty = true;
         }
 
+        let desired_focus = if interactive {
+            shared.explorer.selected.or(self.hovered.map(|h| h.1))
+        } else {
+            None
+        };
+        let (focus_moving, focus_scene_dirty, focus_anim_uniform) = self.focus_anim.step(
+            desired_focus,
+            shared.settings.hover_highlight_anim,
+            perf_mode,
+            now,
+        );
+        self.scene_dirty |= focus_scene_dirty;
+        if focus_moving {
+            self.window.request_redraw();
+        }
+
         if self.scene_dirty || self.scene.is_none() {
             self.scene_dirty = false;
             let cache = SceneCache::update(&mut self.scene_cache, &shared.graph, &shared.settings);
             let highlight = if interactive {
                 let explorer = &shared.explorer;
                 Highlight {
-                    focus: explorer.selected.or(self.hovered.map(|h| h.1)),
+                    focus: self.focus_anim.active,
                     search: explorer.search_mask(),
                     cluster: explorer.active_cluster,
                     time_window: explorer.time_window(&shared.graph),
@@ -1325,15 +1483,28 @@ impl View {
             self.scene = Some(scene);
         }
 
-        let time_secs = now.duration_since(shared.started_at).as_secs_f32();
+        let time_secs = if perf_mode {
+            self.frozen_time
+        } else {
+            let t = now.duration_since(shared.started_at).as_secs_f32();
+            self.frozen_time = t;
+            t
+        };
         let palette = Palette::of(shared.settings.theme);
-        let theme_dt = self.last_theme_blend.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
-        let theme_alpha = 1.0 - (-theme_dt / THEME_EASE).exp();
-        let theme_blending = self.theme_colors.approach(ThemeColors::from_palette(palette), theme_alpha);
-        self.last_theme_blend = theme_blending.then_some(now);
-        if theme_blending {
-            self.window.request_redraw();
-        }
+        let theme_blending = if perf_mode {
+            self.theme_colors = ThemeColors::from_palette(palette);
+            self.last_theme_blend = None;
+            false
+        } else {
+            let theme_dt = self.last_theme_blend.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
+            let theme_alpha = 1.0 - (-theme_dt / THEME_EASE).exp();
+            let blending = self.theme_colors.approach(ThemeColors::from_palette(palette), theme_alpha);
+            self.last_theme_blend = blending.then_some(now);
+            if blending {
+                self.window.request_redraw();
+            }
+            blending
+        };
 
         let (ui, command) = if interactive {
             let (textures, paint_jobs, screen, command) = self.build_ui(shared, palette, time_secs)?;
@@ -1342,7 +1513,7 @@ impl View {
             (None, None)
         };
 
-        if ambient_animating && !camera_moving && !theme_blending {
+        if ambient_animating && !camera_moving && !theme_blending && !focus_moving {
             if self.mode == Mode::Window {
                 // Interactive window runs at native display refresh (AutoVsync) so rotating
                 // labels and twinkling starlight glide smoothly without 30fps stepping.
@@ -1356,7 +1527,7 @@ impl View {
         }
 
         let node_scale = shared.settings.node_scale;
-        let pulse_strength = if shared.settings.pulses && !self.power_paused { 1.0 } else { 0.0 };
+        let pulse_strength = if pulse_active { 1.0 } else { 0.0 };
         let backdrop = shared.settings.backdrop;
         let node_style = shared.settings.node_style;
         let theme_colors = self.theme_colors;
@@ -1374,6 +1545,7 @@ impl View {
                     pulse_strength,
                     backdrop,
                     node_style,
+                    focus_anim_uniform,
                 )
             })
             .collect();
@@ -1505,6 +1677,7 @@ impl View {
                     labels: settings.labels,
                     cluster_labels: settings.cluster_labels,
                     date_format: settings.date_format,
+                    performance_mode: settings.performance_mode,
                     time,
                 }
                 .paint(ui);
@@ -1536,6 +1709,13 @@ impl View {
             theme::apply_font(&self.egui_ctx, shared.settings.font);
             self.window.request_redraw();
         }
+        if ui_response.perf_changed {
+            theme::apply_performance_mode(&self.egui_ctx, shared.settings.performance_mode);
+            if shared.settings.performance_mode {
+                self.stop_all_animations();
+            }
+            self.window.request_redraw();
+        }
         let pane_index = self.active.min(self.panes.len() - 1);
         if let Some(focus) = ui_response.focus {
             let shift = self.hud_shift_px(pane_index, shared);
@@ -1562,7 +1742,10 @@ impl View {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map(|viewport| viewport.repaint_delay);
-        if repaint_delay.is_some_and(|d| d.is_zero()) {
+        if shared.settings.performance_mode {
+            // In Performance Mode, stay parked until real user input arrives.
+            self.next_repaint = None;
+        } else if repaint_delay.is_some_and(|d| d.is_zero()) {
             self.next_repaint = None;
             self.window.request_redraw();
         } else {
@@ -1575,5 +1758,75 @@ impl View {
             pixels_per_point: full_output.pixels_per_point,
         };
         Ok((full_output.textures_delta, paint_jobs, screen, ui_response.command))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_anim_sweeps_out_on_connect_and_retracts_on_disconnect() {
+        let mut anim = FocusAnim::new();
+        let t0 = Instant::now();
+
+        // Hover node 3: starts connecting outward from 0.0.
+        let (moving, dirty, u0) = anim.step(Some(3), true, false, t0);
+        assert!(moving && dirty);
+        assert_eq!(anim.active, Some(3));
+        assert_eq!(u0[1], 1.0); // connecting direction
+
+        // Advance ~12 frames at 60 FPS (~192ms): wave front should be strictly mid-trajectory.
+        let mut t = t0;
+        let mut u_mid = [0.0; 4];
+        for _ in 0..12 {
+            t += Duration::from_millis(16);
+            let (moving, dirty, u) = anim.step(Some(3), true, false, t);
+            assert!(moving && !dirty);
+            u_mid = u;
+        }
+        assert!(u_mid[0] > 0.2 && u_mid[0] < 0.98, "mid-connect front = {}", u_mid[0]);
+
+        // Advance another 20 frames (~320ms): wave settles at 1.0.
+        let mut u_settled = [0.0; 4];
+        let mut still = true;
+        for _ in 0..20 {
+            t += Duration::from_millis(16);
+            let (moving, _, u) = anim.step(Some(3), true, false, t);
+            still = moving;
+            u_settled = u;
+        }
+        assert!(!still);
+        assert_eq!(u_settled[0], 1.0);
+
+        // Unhover: retracts smoothly back along the trajectory over multiple frames.
+        t += Duration::from_millis(16);
+        let (moving, dirty, u_ret) = anim.step(None, true, false, t);
+        assert!(moving && !dirty);
+        assert_eq!(anim.active, Some(3));
+        assert_eq!(u_ret[1], -1.0); // disconnecting direction
+        assert!(u_ret[0] > 0.0 && u_ret[0] < 1.0, "mid-disconnect front = {}", u_ret[0]);
+
+        // Advance until retract finishes: releases focus cleanly.
+        let mut released_dirty = false;
+        let mut u_end = [0.0; 4];
+        for _ in 0..25 {
+            t += Duration::from_millis(16);
+            let (moving, dirty, u) = anim.step(None, true, false, t);
+            released_dirty |= dirty;
+            u_end = u;
+            if !moving {
+                break;
+            }
+        }
+        assert!(released_dirty);
+        assert_eq!(anim.active, None);
+        assert_eq!(u_end[0], 0.0);
+
+        // Performance mode snaps immediately with zero moving frames.
+        let (moving, dirty, up) = anim.step(Some(5), true, true, t);
+        assert!(!moving && dirty);
+        assert_eq!(anim.active, Some(5));
+        assert_eq!(up, [1.0, 0.0, 1.0, 1.0]);
     }
 }

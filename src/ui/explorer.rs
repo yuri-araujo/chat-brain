@@ -74,6 +74,10 @@ pub struct Explorer {
     expanded_messages: HashSet<usize>,
     /// Whether the NEAREST NEIGHBORS list in the conversation card is expanded.
     neighbors_open: bool,
+    /// Collapsible state for each Settings accordion card.
+    sec_appearance_open: bool,
+    sec_wallpaper_open: bool,
+    sec_graph_open: bool,
     /// Temporary "Copied" confirmation badge keyed by button id.
     copied_tag: Option<(String, Instant)>,
     help_open: bool,
@@ -127,6 +131,8 @@ pub struct Response {
     pub theme_changed: bool,
     /// Typography preset changed and egui fonts must reload.
     pub font_changed: bool,
+    /// Performance mode toggled and animation timers must update.
+    pub perf_changed: bool,
     /// Move the camera to this node.
     pub focus: Option<usize>,
     pub command: Option<Command>,
@@ -138,6 +144,7 @@ impl Response {
         self.scene_changed |= other.scene_changed;
         self.theme_changed |= other.theme_changed;
         self.font_changed |= other.font_changed;
+        self.perf_changed |= other.perf_changed;
         self.focus = other.focus.or(self.focus);
         self.command = other.command.or(self.command);
     }
@@ -161,6 +168,9 @@ impl Explorer {
             history_pos: None,
             expanded_messages: HashSet::new(),
             neighbors_open: true,
+            sec_appearance_open: true,
+            sec_wallpaper_open: true,
+            sec_graph_open: true,
             copied_tag: None,
             help_open: false,
         }
@@ -327,6 +337,7 @@ impl Explorer {
         let before = scene_inputs(input.settings);
         let before_theme = input.settings.theme;
         let before_font = input.settings.font;
+        let before_perf = input.settings.performance_mode;
         let date_fmt = input.settings.date_format;
         let corner = area.min + Vec2::new(MARGIN, MARGIN);
         let bottom_pad = if input.live { BOTTOM_CLEARANCE } else { MARGIN };
@@ -356,7 +367,7 @@ impl Explorer {
         }
 
         // Top-left panel or compact collapsed launcher pill with smooth slide & fade transitions.
-        let panel_t = ctx.animate_bool_with_time_and_easing(Id::new("left-panel-open"), input.panel_open, 0.22, cubic_out);
+        let panel_t = anim_bool(&ctx, Id::new("left-panel-open"), input.panel_open, 0.22);
         if !input.panel_open {
             if input.launcher {
                 let launch_t = (1.0 - panel_t).clamp(0.0, 1.0);
@@ -500,7 +511,7 @@ impl Explorer {
                     let tab_t = ctx.animate_bool_with_time_and_easing(
                         Id::new(("tab-content-fade", tab_idx)),
                         true,
-                        0.16,
+                        ctx_anim(&ctx, 0.16),
                         cubic_out,
                     );
                     ui.scope(|ui| {
@@ -508,7 +519,7 @@ impl Explorer {
                         match self.tab {
                             Tab::Map => self.map_tab(ui, &mut input, &mut response),
                             Tab::Clusters => self.clusters_tab(ui, &input, max_panel_h, &mut response),
-                            Tab::Settings => settings_tab(ui, &mut input, max_panel_h, &mut response),
+                            Tab::Settings => self.settings_tab(ui, &mut input, max_panel_h, &mut response),
                         }
                     });
                 });
@@ -532,6 +543,9 @@ impl Explorer {
         }
         if before_font != input.settings.font {
             response.font_changed = true;
+        }
+        if before_perf != input.settings.performance_mode {
+            response.perf_changed = true;
         }
         if let Some(i) = picked {
             self.select(Some(i));
@@ -579,19 +593,19 @@ impl Explorer {
         if free_w < 130.0 {
             return;
         }
-        let compact = free_w < 475.0;
+        let compact = free_w < 535.0;
         let minimal = free_w < 265.0;
         let bar_half = if minimal {
             66.0
         } else if compact {
             130.0
         } else {
-            236.0
+            268.0
         };
         let min_cx = left_edge + bar_half;
         let max_cx = (right_edge - bar_half).max(min_cx);
         let target_cx = area.center().x.clamp(min_cx, max_cx);
-        let center_x = ctx.animate_value_with_time(Id::new("studio-bar-center-x"), target_cx, 0.22);
+        let center_x = ctx.animate_value_with_time(Id::new("studio-bar-center-x"), target_cx, ctx_anim(ctx, 0.22));
         let top_y = area.min.y + MARGIN;
 
         let mut help_clicked_this_frame = false;
@@ -635,17 +649,42 @@ impl Explorer {
                             }
                             if !compact {
                                 hairline_v(ui, palette);
-                                if optical_pill_btn(ui, "Sparks", Some(palette.amber), input.settings.pulses, palette)
-                                    .on_hover_text("Toggle traveling filament sparks")
-                                    .clicked()
+                                if optical_pill_btn(
+                                    ui,
+                                    "Sparks",
+                                    Some(palette.amber),
+                                    input.settings.pulses && !input.settings.performance_mode,
+                                    palette,
+                                )
+                                .on_hover_text("Toggle traveling filament sparks")
+                                .clicked()
                                 {
                                     input.settings.pulses = !input.settings.pulses;
                                 }
-                                if optical_pill_btn(ui, "Orbit", Some(palette.amber), input.settings.spin, palette)
-                                    .on_hover_text("Toggle slow orbital drift")
-                                    .clicked()
+                                if optical_pill_btn(
+                                    ui,
+                                    "Orbit",
+                                    Some(palette.amber),
+                                    input.settings.spin && !input.settings.performance_mode,
+                                    palette,
+                                )
+                                .on_hover_text("Toggle slow orbital drift")
+                                .clicked()
                                 {
                                     input.settings.spin = !input.settings.spin;
+                                }
+                                if optical_pill_btn(
+                                    ui,
+                                    "Still",
+                                    Some(palette.teal),
+                                    input.settings.performance_mode,
+                                    palette,
+                                )
+                                .on_hover_text("Performance mode — freeze all animations for low CPU/GPU usage (P)")
+                                .clicked()
+                                {
+                                    input.settings.performance_mode = !input.settings.performance_mode;
+                                    response.perf_changed = true;
                                 }
                             }
                             if !minimal {
@@ -674,7 +713,7 @@ impl Explorer {
                     });
             });
 
-        let help_t = ctx.animate_bool_with_time_and_easing(Id::new("controls-help-open"), self.help_open, 0.18, cubic_out);
+        let help_t = anim_bool(ctx, Id::new("controls-help-open"), self.help_open, 0.18);
         if help_t > 0.01 {
             let help_cx = center_x.clamp(area.min.x + 165.0, (area.max.x - 165.0).max(area.min.x + 165.0));
             let help_area = egui::Area::new(egui::Id::new("controls-help"))
@@ -697,6 +736,7 @@ impl Explorer {
                         for (key, desc) in [
                             ("1 · 2 · 3", "Spectrum / Topics / Age"),
                             ("S · B · T", "Node shape · Backdrop · Theme"),
+                            ("P", "Performance mode (still frame)"),
                             ("Left drag", "Rotate (around selected node)"),
                             ("Q / E / Arrows", "Orbit camera by keyboard"),
                             ("Right / Mid / Shift", "Pan across space"),
@@ -954,7 +994,7 @@ impl Explorer {
         let link_copied = self.is_copied("link");
         let copied_tag_snapshot = self.copied_tag.clone();
 
-        let card_t = ctx.animate_bool_with_time_and_easing(Id::new(("conv-card-slide", i)), true, 0.22, cubic_out);
+        let card_t = anim_bool(ctx, Id::new(("conv-card-slide", i)), true, 0.22);
         egui::Window::new("Conversation")
             .title_bar(false)
             .resizable(false)
@@ -1254,7 +1294,7 @@ fn brand_header_row(ui: &mut egui::Ui, count: usize, palette: Palette, collapse_
     let btn_rect = Rect::from_center_size(Pos2::new(row_rect.right() - 12.0, cy), Vec2::splat(24.0));
     let btn_id = ui.id().with("collapse-panel");
     let btn_resp = ui.interact(btn_rect, btn_id, Sense::click()).on_hover_text(collapse_tip);
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(btn_id.with("hov"), btn_resp.hovered(), 0.14, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), btn_id.with("hov"), btn_resp.hovered(), 0.14);
     if hov_t > 0.01 {
         p.rect_filled(btn_rect, 7.0, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
     }
@@ -1285,8 +1325,8 @@ fn studio_search_bar(ui: &mut egui::Ui, search: &mut String, request_focus: bool
     let has_text = !search.is_empty();
 
     let (outer_rect, bar_resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    let focus_t = ui.ctx().animate_bool_with_time_and_easing(bar_id.with("focus"), is_focused, 0.16, cubic_out);
-    let hover_t = ui.ctx().animate_bool_with_time_and_easing(bar_id.with("hover"), bar_resp.hovered(), 0.14, cubic_out);
+    let focus_t = anim_bool(ui.ctx(), bar_id.with("focus"), is_focused, 0.16);
+    let hover_t = anim_bool(ui.ctx(), bar_id.with("hover"), bar_resp.hovered(), 0.14);
 
     let p = ui.painter();
     // Subtle outer focus glow ring
@@ -1318,7 +1358,7 @@ fn studio_search_bar(ui: &mut egui::Ui, search: &mut String, request_focus: bool
         let clr_rect = Rect::from_center_size(Pos2::new(outer_rect.right() - 15.0, cy), Vec2::splat(20.0));
         let clr_id = bar_id.with("clear");
         let clr_resp = ui.interact(clr_rect, clr_id, Sense::click()).on_hover_text("Clear search");
-        let clr_hov = ui.ctx().animate_bool_with_time_and_easing(clr_id.with("hov"), clr_resp.hovered(), 0.14, cubic_out);
+        let clr_hov = anim_bool(ui.ctx(), clr_id.with("hov"), clr_resp.hovered(), 0.14);
         let pill_bg = lerp_color(palette.subtle, palette.hovered, clr_hov);
         p.circle_filled(clr_rect.center(), 8.0, pill_bg);
         let x_col = lerp_color(palette.ink_muted, palette.ink, clr_hov);
@@ -1368,7 +1408,7 @@ fn collapsed_launcher_pill(ui: &mut egui::Ui, count: &str, palette: Palette) -> 
     let w = 12.0 + 16.0 + 7.0 + title_g.size().x + 8.0 + count_g.size().x + 12.0;
     let h = 34.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.14, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.14);
     let p = ui.painter();
     let fill = lerp_color(palette.surface_elevated, palette.hovered, hov_t);
     let border = lerp_color(palette.line, palette.line_strong, hov_t);
@@ -1415,8 +1455,8 @@ fn optical_pill_btn(
     let w = (pad_l + dot_span + measure.size().x + pad_r).max(26.0);
     let h = 26.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let act_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("act"), active, 0.16, cubic_out);
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.13, cubic_out);
+    let act_t = anim_bool(ui.ctx(), resp.id.with("act"), active, 0.16);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.13);
 
     let p = ui.painter();
     let idle_fill = lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t);
@@ -1460,9 +1500,9 @@ fn segmented_bar(
     let bar_id = ui.id().with(("seg-bar", salt));
 
     // Smoothly slide active indicator across segments and fade cleanly when none is active (e.g. Replay).
-    let active_vis = ui.ctx().animate_bool_with_time_and_easing(bar_id.with("vis"), active.is_some(), 0.16, cubic_out);
+    let active_vis = anim_bool(ui.ctx(), bar_id.with("vis"), active.is_some(), 0.16);
     if let Some(idx) = active {
-        let slide_idx = ui.ctx().animate_value_with_time(bar_id.with("slide"), idx as f32, 0.18);
+        let slide_idx = ui.ctx().animate_value_with_time(bar_id.with("slide"), idx as f32, ctx_anim(ui.ctx(), 0.18));
         let pill = Rect::from_min_size(
             Pos2::new(inner.left() + slide_idx * seg_w, inner.top()),
             Vec2::new(seg_w, inner.height()),
@@ -1478,11 +1518,11 @@ fn segmented_bar(
         let seg_id = bar_id.with(idx);
         let resp = ui.interact(seg, seg_id, Sense::click());
         let is_active = active == Some(idx);
-        let hov_t = ui.ctx().animate_bool_with_time_and_easing(seg_id.with("hov"), resp.hovered() && !is_active, 0.13, cubic_out);
+        let hov_t = anim_bool(ui.ctx(), seg_id.with("hov"), resp.hovered() && !is_active, 0.13);
         if hov_t > 0.01 {
             p.rect_filled(seg, 6.5, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
         }
-        let act_t = ui.ctx().animate_bool_with_time_and_easing(seg_id.with("act"), is_active, 0.16, cubic_out);
+        let act_t = anim_bool(ui.ctx(), seg_id.with("act"), is_active, 0.16);
         let font = FontId::new(12.0, if is_active { theme::semibold() } else { FontFamily::Proportional });
         let col = lerp_color(lerp_color(palette.ink_muted, palette.ink, hov_t * 0.55), palette.ink, act_t);
         let galley = p.layout_no_wrap(label.to_owned(), font, col);
@@ -1507,8 +1547,8 @@ fn aligned_list_row(
     let w = ui.available_width();
     let h = 25.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let sel_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("sel"), selected, 0.16, cubic_out);
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.12, cubic_out);
+    let sel_t = anim_bool(ui.ctx(), resp.id.with("sel"), selected, 0.16);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.12);
     let p = ui.painter();
 
     let bg = lerp_color(lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t), palette.subtle, sel_t);
@@ -1565,7 +1605,7 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, accent: Color32, palette: Palette
     let w = galley.size().x + 16.0;
     let h = 21.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.14, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.14);
     let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (110.0 + 90.0 * hov_t) as u8);
     let fill = lerp_color(palette.subtle, palette.hovered, hov_t);
     ui.painter().rect(rect, h * 0.5, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
@@ -1580,7 +1620,7 @@ fn bordered_action_btn(ui: &mut egui::Ui, label: &str, accent_border: Option<Col
     let w = galley.size().x + 20.0;
     let h = 27.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.14, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.14);
     let base_fill = if accent_border.is_some() { palette.subtle } else { Color32::TRANSPARENT };
     let fill = lerp_color(base_fill, palette.hovered, hov_t);
     let stroke_col = match accent_border {
@@ -1606,7 +1646,7 @@ fn external_link_action_btn(
     let w = 10.0 + galley.size().x + 6.0 + arrow_span + 8.0;
     let h = 27.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.14, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.14);
     let base_fill = if accent_border.is_some() { palette.subtle } else { Color32::TRANSPARENT };
     let fill = lerp_color(base_fill, palette.hovered, hov_t);
     let stroke_col = match accent_border {
@@ -1632,7 +1672,7 @@ fn external_link_action_btn(
 
 fn icon_glyph_btn(ui: &mut egui::Ui, glyph: &str, size: f32, color: Color32, palette: Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hov"), resp.hovered(), 0.13, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.13);
     if hov_t > 0.01 {
         ui.painter().rect_filled(rect, 6.0, lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t));
     }
@@ -1738,8 +1778,8 @@ fn studio_slider(
     let norm = to_norm(*value);
     let interacting = enabled && (resp.dragged() || resp.is_pointer_button_down_on());
     let hovered = enabled && (resp.hovered() || resp.has_focus() || interacting);
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(id.with("hov"), hovered, 0.14, cubic_out);
-    let act_t = ui.ctx().animate_bool_with_time_and_easing(id.with("act"), interacting, 0.12, cubic_out);
+    let hov_t = anim_bool(ui.ctx(), id.with("hov"), hovered, 0.14);
+    let act_t = anim_bool(ui.ctx(), id.with("act"), interacting, 0.12);
 
     let p = ui.painter();
     let cy = rect.center().y;
@@ -1834,8 +1874,8 @@ fn studio_toggle(ui: &mut egui::Ui, label: &str, on: &mut bool, palette: Palette
         resp.mark_changed();
     }
     let id = ui.id().with(("studio-toggle", label));
-    let on_t = ui.ctx().animate_bool_with_time_and_easing(id.with("on"), *on, 0.17, cubic_out);
-    let hov_t = ui.ctx().animate_bool_with_time_and_easing(id.with("hov"), resp.hovered(), 0.13, cubic_out);
+    let on_t = anim_bool(ui.ctx(), id.with("on"), *on, 0.17);
+    let hov_t = anim_bool(ui.ctx(), id.with("hov"), resp.hovered(), 0.13);
 
     let p = ui.painter();
     if hov_t > 0.01 {
@@ -2131,226 +2171,330 @@ fn labelled_combo(
         .show_ui(ui, add);
 }
 
-/// High-clarity inset card for each Settings group (header + crisp hairline + breathing room).
-fn settings_card(ui: &mut egui::Ui, title: &str, palette: Palette, body: impl FnOnce(&mut egui::Ui)) {
+/// Returns `0.0` when Performance Mode has disabled animations, otherwise `secs`.
+fn ctx_anim(ctx: &egui::Context, secs: f32) -> f32 {
+    if ctx.global_style().animation_time <= 0.0 { 0.0 } else { secs }
+}
+
+fn anim_bool(ctx: &egui::Context, id: Id, target: bool, secs: f32) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, target, ctx_anim(ctx, secs), cubic_out)
+}
+
+/// Smoothly collapsible inset card for each Settings group: clickable header with rotating
+/// vector chevron, animated height clip, subtle fade, and instant snap in Performance Mode.
+fn settings_card(
+    ui: &mut egui::Ui,
+    salt: &str,
+    title: &str,
+    open: &mut bool,
+    palette: Palette,
+    body: impl FnOnce(&mut egui::Ui),
+) {
     let card_fill = if palette.is_light {
         lerp_color(palette.surface, palette.extreme_bg, 0.35)
     } else {
         lerp_color(palette.surface, palette.extreme_bg, 0.48)
     };
+    let card_id = ui.id().with(("settings-card", salt));
+    let open_t = ui.ctx().animate_bool_with_time_and_easing(
+        card_id.with("open"),
+        *open,
+        ctx_anim(ui.ctx(), 0.22),
+        cubic_out,
+    );
+
     Frame::new()
         .fill(card_fill)
         .stroke(Stroke::new(1.0, palette.line))
         .corner_radius(11)
-        .inner_margin(Margin::symmetric(11, 10))
+        .inner_margin(Margin::symmetric(11, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).font(FontId::monospace(10.2)).color(palette.amber));
-            let (div, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
+
+            // Clickable header row with subtle hover tint and rotating chevron.
+            let hdr_w = ui.available_width();
+            let (hdr_rect, hdr_resp) = ui.allocate_exact_size(Vec2::new(hdr_w, 22.0), Sense::click());
+            if hdr_resp.clicked() {
+                *open = !*open;
+            }
+            let hov_t = ui.ctx().animate_bool_with_time_and_easing(
+                card_id.with("hdr-hov"),
+                hdr_resp.hovered(),
+                ctx_anim(ui.ctx(), 0.13),
+                cubic_out,
+            );
+            let p = ui.painter();
+            if hov_t > 0.01 {
+                p.rect_filled(
+                    hdr_rect.expand2(Vec2::new(4.0, 1.0)),
+                    6.0,
+                    lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t),
+                );
+            }
+            let cy = hdr_rect.center().y;
+            let title_g = p.layout_no_wrap(title.to_owned(), FontId::monospace(10.2), palette.amber);
+            p.galley(Pos2::new(hdr_rect.left(), cy - title_g.size().y * 0.5), title_g, palette.amber);
+
+            // Smoothly rotating vector chevron: 0 rad (pointing down) when open, -PI/2 (pointing right) when collapsed.
+            let chev_c = Pos2::new(hdr_rect.right() - 8.0, cy);
+            let angle = -std::f32::consts::FRAC_PI_2 * (1.0 - open_t);
+            let (sin_a, cos_a) = angle.sin_cos();
+            let rot = |v: Vec2| Pos2::new(chev_c.x + v.x * cos_a - v.y * sin_a, chev_c.y + v.x * sin_a + v.y * cos_a);
+            let c0 = rot(Vec2::new(-3.8, -1.8));
+            let c1 = rot(Vec2::new(0.0, 2.2));
+            let c2 = rot(Vec2::new(3.8, -1.8));
+            let chev_col = lerp_color(palette.ink_muted, palette.ink, hov_t.max(open_t * 0.4));
+            let st = Stroke::new(1.45, chev_col);
+            p.line_segment([c0, c1], st);
+            p.line_segment([c1, c2], st);
+
+            if open_t <= 0.002 {
+                return;
+            }
+
+            // Hairline divider that fades cleanly with section expansion.
+            let div_col = lerp_color(Color32::TRANSPARENT, palette.line, open_t);
+            let (div, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0 * open_t), Sense::hover());
             ui.painter().line_segment(
                 [Pos2::new(div.left(), div.center().y), Pos2::new(div.right(), div.center().y)],
-                Stroke::new(1.0, palette.line),
+                Stroke::new(1.0, div_col),
             );
-            ui.add_space(3.0);
-            body(ui);
+            ui.add_space(3.0 * open_t);
+
+            let h_id = card_id.with("measured-h");
+            if open_t >= 0.998 {
+                let start_y = ui.cursor().top();
+                body(ui);
+                let measured = (ui.cursor().top() - start_y).max(1.0);
+                ui.ctx().data_mut(|d| d.insert_temp(h_id, measured));
+            } else {
+                // Smoothly clipped height + subtle upward slide + opacity fade during collapse/expand!
+                let full_h: f32 = ui.ctx().data(|d| d.get_temp(h_id)).unwrap_or(180.0);
+                let cur_h = (full_h * open_t).max(1.0);
+                let (clip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cur_h), Sense::hover());
+                let slide_y = -6.0 * (1.0 - open_t);
+                let content_rect = Rect::from_min_size(
+                    Pos2::new(clip_rect.left(), clip_rect.top() + slide_y),
+                    Vec2::new(clip_rect.width(), full_h + 16.0),
+                );
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+                child.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
+                child.multiply_opacity(open_t);
+                body(&mut child);
+            }
         });
 }
 
-fn settings_tab(ui: &mut egui::Ui, input: &mut Input, max_panel_h: f32, response: &mut Response) {
-    let palette = input.palette;
-    let busy_job = input.import_status.is_some();
+impl Explorer {
+    fn settings_tab(&mut self, ui: &mut egui::Ui, input: &mut Input, max_panel_h: f32, response: &mut Response) {
+        let palette = input.palette;
+        let busy_job = input.import_status.is_some();
 
-    ScrollArea::vertical()
-        .id_salt("settings-scroll")
-        .max_height((max_panel_h - 156.0).max(160.0))
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let settings = &mut *input.settings;
-            ui.spacing_mut().item_spacing.y = 6.0;
+        ScrollArea::vertical()
+            .id_salt("settings-scroll")
+            .max_height((max_panel_h - 156.0).max(160.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let settings = &mut *input.settings;
+                ui.spacing_mut().item_spacing.y = 6.0;
 
-            settings_card(ui, "APPEARANCE", palette, |ui| {
-                ui.label(RichText::new("Theme").font(FontId::proportional(12.2)).color(palette.ink));
-                egui::ComboBox::from_id_salt("Theme")
-                    .selected_text(RichText::new(settings.theme.label()).font(FontId::proportional(12.2)).color(palette.ink))
-                    .width(ui.available_width())
-                    .height(310.0)
-                    .show_ui(ui, |ui| {
-                        let mut shown_light_hdr = false;
-                        ui.label(RichText::new("DARK PALETTES").font(FontId::monospace(9.2)).color(palette.ink_faint));
-                        for preset in ThemePreset::ALL {
-                            if preset.is_light() && !shown_light_hdr {
-                                shown_light_hdr = true;
-                                ui.add_space(4.0);
-                                ui.label(RichText::new("LIGHT PALETTES").font(FontId::monospace(9.2)).color(palette.ink_faint));
+                settings_card(ui, "appearance", "APPEARANCE", &mut self.sec_appearance_open, palette, |ui| {
+                    ui.label(RichText::new("Theme").font(FontId::proportional(12.2)).color(palette.ink));
+                    egui::ComboBox::from_id_salt("Theme")
+                        .selected_text(RichText::new(settings.theme.label()).font(FontId::proportional(12.2)).color(palette.ink))
+                        .width(ui.available_width())
+                        .height(310.0)
+                        .show_ui(ui, |ui| {
+                            let mut shown_light_hdr = false;
+                            ui.label(RichText::new("DARK PALETTES").font(FontId::monospace(9.2)).color(palette.ink_faint));
+                            for preset in ThemePreset::ALL {
+                                if preset.is_light() && !shown_light_hdr {
+                                    shown_light_hdr = true;
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new("LIGHT PALETTES").font(FontId::monospace(9.2)).color(palette.ink_faint));
+                                }
+                                let selected = settings.theme == preset;
+                                let row_w = ui.available_width().max(200.0);
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
+                                let hov_t = ui.ctx().animate_bool_with_time_and_easing(
+                                    resp.id.with("hov"),
+                                    resp.hovered(),
+                                    ctx_anim(ui.ctx(), 0.12),
+                                    cubic_out,
+                                );
+                                let p = ui.painter();
+                                if selected {
+                                    p.rect(rect, 6.0, palette.subtle, Stroke::new(1.0, palette.line_strong), egui::StrokeKind::Inside);
+                                } else if hov_t > 0.01 {
+                                    p.rect_filled(rect, 6.0, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
+                                }
+                                let cy = rect.center().y;
+                                paint_theme_swatch(p, Pos2::new(rect.left() + 8.0, cy), preset);
+                                let font = FontId::new(12.0, if selected { theme::semibold() } else { FontFamily::Proportional });
+                                let col = if selected { palette.ink } else { lerp_color(palette.ink_muted, palette.ink, hov_t) };
+                                let g = p.layout_no_wrap(preset.label().to_owned(), font, col);
+                                p.galley(Pos2::new(rect.left() + 38.0, cy - g.size().y * 0.5 - 0.3), g, col);
+                                if resp.clicked() {
+                                    settings.theme = preset;
+                                    ui.close();
+                                }
                             }
-                            let selected = settings.theme == preset;
-                            let row_w = ui.available_width().max(200.0);
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
-                            let hov_t = ui.ctx().animate_bool_with_time_and_easing(
-                                resp.id.with("hov"),
-                                resp.hovered(),
-                                0.12,
-                                cubic_out,
-                            );
-                            let p = ui.painter();
-                            if selected {
-                                p.rect(rect, 6.0, palette.subtle, Stroke::new(1.0, palette.line_strong), egui::StrokeKind::Inside);
-                            } else if hov_t > 0.01 {
-                                p.rect_filled(rect, 6.0, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
-                            }
-                            let cy = rect.center().y;
-                            paint_theme_swatch(p, Pos2::new(rect.left() + 8.0, cy), preset);
-                            let font = FontId::new(12.0, if selected { theme::semibold() } else { FontFamily::Proportional });
-                            let col = if selected { palette.ink } else { lerp_color(palette.ink_muted, palette.ink, hov_t) };
-                            let g = p.layout_no_wrap(preset.label().to_owned(), font, col);
-                            p.galley(Pos2::new(rect.left() + 38.0, cy - g.size().y * 0.5 - 0.3), g, col);
-                            if resp.clicked() {
-                                settings.theme = preset;
-                                ui.close();
-                            }
+                        });
+
+                    labelled_combo(ui, "Font", palette, settings.font.label().to_owned(), 280.0, |ui| {
+                        for font in FontPreset::ALL {
+                            ui.selectable_value(&mut settings.font, font, font.label());
                         }
                     });
 
-                labelled_combo(ui, "Font", palette, settings.font.label().to_owned(), 280.0, |ui| {
-                    for font in FontPreset::ALL {
-                        ui.selectable_value(&mut settings.font, font, font.label());
-                    }
-                });
-
-                labelled_combo(ui, "Date format", palette, settings.date_format.label().to_owned(), 200.0, |ui| {
-                    for fmt in DateFormat::ALL {
-                        ui.selectable_value(&mut settings.date_format, fmt, fmt.label());
-                    }
-                });
-
-                let color_name = match settings.color_mode {
-                    ColorMode::Spectrum => "Dual-tone spectrum",
-                    ColorMode::Cluster => "By semantic topic",
-                    ColorMode::Age => "By conversation age",
-                };
-                labelled_combo(ui, "Node color", palette, color_name.to_owned(), 160.0, |ui| {
-                    ui.selectable_value(&mut settings.color_mode, ColorMode::Spectrum, "Dual-tone spectrum");
-                    ui.selectable_value(&mut settings.color_mode, ColorMode::Cluster, "By semantic topic");
-                    ui.selectable_value(&mut settings.color_mode, ColorMode::Age, "By conversation age");
-                });
-
-                labelled_combo(ui, "Node shape", palette, settings.node_style.label().to_owned(), 240.0, |ui| {
-                    for style in NodeStyle::ALL {
-                        ui.selectable_value(&mut settings.node_style, style, style.label());
-                    }
-                });
-
-                labelled_combo(ui, "Backdrop", palette, settings.backdrop.label().to_owned(), 180.0, |ui| {
-                    for bg in BackdropStyle::ALL {
-                        ui.selectable_value(&mut settings.backdrop, bg, bg.label());
-                    }
-                });
-
-                ui.add_space(2.0);
-                let node_str = format!("{:.1}×", settings.node_scale);
-                full_width_slider(ui, "Node size", &node_str, true, palette, &mut settings.node_scale, 0.5..=2.5, false, false);
-                let link_str = format!("{:.1}×", settings.link_brightness);
-                full_width_slider(
-                    ui,
-                    "Link brightness",
-                    &link_str,
-                    true,
-                    palette,
-                    &mut settings.link_brightness,
-                    0.2..=2.5,
-                    false,
-                    false,
-                );
-                ui.add_space(2.0);
-                studio_toggle(ui, "Titles when zoomed in", &mut settings.labels, palette);
-                studio_toggle(ui, "Floating topic badges", &mut settings.cluster_labels, palette);
-                studio_toggle(ui, "Traveling filament sparks", &mut settings.pulses, palette);
-            });
-
-            ui.add_space(4.0);
-            settings_card(ui, "WALLPAPER", palette, |ui| {
-                let monitors = wallpaper::labelled(input.monitors);
-                let display_name = match &settings.display {
-                    Display::Primary => "Primary display".to_owned(),
-                    Display::Each => "Every display".to_owned(),
-                    Display::Span => "Stretched across displays".to_owned(),
-                    Display::Monitor(name) => monitors
-                        .iter()
-                        .find(|(m, _)| &m.name == name)
-                        .map_or_else(|| "Disconnected display".to_owned(), |(_, label)| label.clone()),
-                };
-                labelled_combo(ui, "Show on", palette, display_name, 180.0, |ui| {
-                    ui.selectable_value(&mut settings.display, Display::Primary, "Primary display");
-                    if monitors.len() > 1 {
-                        ui.selectable_value(&mut settings.display, Display::Each, "Every display");
-                        ui.selectable_value(&mut settings.display, Display::Span, "Stretched across displays");
-                        for (monitor, label) in &monitors {
-                            ui.selectable_value(&mut settings.display, Display::Monitor(monitor.name.clone()), label);
+                    labelled_combo(ui, "Date format", palette, settings.date_format.label().to_owned(), 200.0, |ui| {
+                        for fmt in DateFormat::ALL {
+                            ui.selectable_value(&mut settings.date_format, fmt, fmt.label());
                         }
-                    }
-                });
-                studio_toggle(ui, "Slow orbital drift", &mut settings.spin, palette);
-                let spin = settings.spin;
-                let speed_str = format!("{:.1}°/s", settings.spin_speed);
-                full_width_slider(
-                    ui,
-                    "Drift speed",
-                    &speed_str,
-                    spin,
-                    palette,
-                    &mut settings.spin_speed,
-                    0.2..=20.0,
-                    true,
-                    false,
-                );
-                let mut fps_f = settings.wallpaper_fps as f32;
-                let fps_str = format!("{} FPS", settings.wallpaper_fps);
-                if full_width_slider(
-                    ui,
-                    "Frame rate",
-                    &fps_str,
-                    spin || settings.pulses || settings.backdrop.animates(),
-                    palette,
-                    &mut fps_f,
-                    15.0..=60.0,
-                    false,
-                    true,
-                )
-                .changed()
-                {
-                    settings.wallpaper_fps = fps_f.round().clamp(15.0, 60.0) as u32;
-                }
-                studio_toggle(ui, "Pause during fullscreen apps", &mut settings.pause_on_fullscreen, palette);
-                studio_toggle(ui, "Pause animation on battery", &mut settings.pause_on_battery, palette);
-                studio_toggle(ui, "Interactive desktop (icons hidden)", &mut settings.desktop_interaction, palette);
-            });
+                    });
 
-            ui.add_space(4.0);
-            settings_card(ui, "GRAPH", palette, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                    if ui
-                        .add_enabled_ui(!busy_job, |ui| {
-                            bordered_action_btn(ui, "Relayout 3D", None, palette)
-                                .on_hover_text("Clears pinned positions and runs a fresh 3D force layout")
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        response.command = Some(Command::Relayout);
-                    }
-                    if bordered_action_btn(ui, "Reset defaults", None, palette).clicked() {
-                        *settings = Settings { yaw: settings.yaw, pitch: settings.pitch, ..Settings::default() };
-                    }
-                    if input.wallpaper_shortcut.is_some()
-                        && bordered_action_btn(ui, "Quit", Some(palette.amber), palette).clicked()
-                    {
-                        response.command = Some(Command::Quit);
-                    }
+                    let color_name = match settings.color_mode {
+                        ColorMode::Spectrum => "Dual-tone spectrum",
+                        ColorMode::Cluster => "By semantic topic",
+                        ColorMode::Age => "By conversation age",
+                    };
+                    labelled_combo(ui, "Node color", palette, color_name.to_owned(), 160.0, |ui| {
+                        ui.selectable_value(&mut settings.color_mode, ColorMode::Spectrum, "Dual-tone spectrum");
+                        ui.selectable_value(&mut settings.color_mode, ColorMode::Cluster, "By semantic topic");
+                        ui.selectable_value(&mut settings.color_mode, ColorMode::Age, "By conversation age");
+                    });
+
+                    labelled_combo(ui, "Node shape", palette, settings.node_style.label().to_owned(), 240.0, |ui| {
+                        for style in NodeStyle::ALL {
+                            ui.selectable_value(&mut settings.node_style, style, style.label());
+                        }
+                    });
+
+                    labelled_combo(ui, "Backdrop", palette, settings.backdrop.label().to_owned(), 180.0, |ui| {
+                        for bg in BackdropStyle::ALL {
+                            ui.selectable_value(&mut settings.backdrop, bg, bg.label());
+                        }
+                    });
+
+                    ui.add_space(2.0);
+                    let node_str = format!("{:.1}×", settings.node_scale);
+                    full_width_slider(ui, "Node size", &node_str, true, palette, &mut settings.node_scale, 0.5..=2.5, false, false);
+                    let link_str = format!("{:.1}×", settings.link_brightness);
+                    full_width_slider(
+                        ui,
+                        "Link brightness",
+                        &link_str,
+                        true,
+                        palette,
+                        &mut settings.link_brightness,
+                        0.2..=2.5,
+                        false,
+                        false,
+                    );
+                    ui.add_space(2.0);
+                    studio_toggle(ui, "Titles when zoomed in", &mut settings.labels, palette);
+                    studio_toggle(ui, "Floating topic badges", &mut settings.cluster_labels, palette);
+                    studio_toggle(ui, "Traveling filament sparks", &mut settings.pulses, palette);
+                    studio_toggle(ui, "Connection highlight wave", &mut settings.hover_highlight_anim, palette)
+                        .on_hover_text("Animate highlights traveling along edge trajectories on hover/unhover");
                 });
+
+                ui.add_space(4.0);
+                settings_card(ui, "wallpaper", "WALLPAPER & PERFORMANCE", &mut self.sec_wallpaper_open, palette, |ui| {
+                    studio_toggle(ui, "Performance mode (still)", &mut settings.performance_mode, palette)
+                        .on_hover_text("Stops all animations & renders a static image for low CPU/GPU usage (P)");
+                    if settings.performance_mode {
+                        ui.label(
+                            RichText::new("All animations paused — rendering static frames only.")
+                                .font(FontId::proportional(11.0))
+                                .color(palette.teal),
+                        );
+                    }
+                    ui.add_space(2.0);
+                    let monitors = wallpaper::labelled(input.monitors);
+                    let display_name = match &settings.display {
+                        Display::Primary => "Primary display".to_owned(),
+                        Display::Each => "Every display".to_owned(),
+                        Display::Span => "Stretched across displays".to_owned(),
+                        Display::Monitor(name) => monitors
+                            .iter()
+                            .find(|(m, _)| &m.name == name)
+                            .map_or_else(|| "Disconnected display".to_owned(), |(_, label)| label.clone()),
+                    };
+                    labelled_combo(ui, "Show on", palette, display_name, 180.0, |ui| {
+                        ui.selectable_value(&mut settings.display, Display::Primary, "Primary display");
+                        if monitors.len() > 1 {
+                            ui.selectable_value(&mut settings.display, Display::Each, "Every display");
+                            ui.selectable_value(&mut settings.display, Display::Span, "Stretched across displays");
+                            for (monitor, label) in &monitors {
+                                ui.selectable_value(&mut settings.display, Display::Monitor(monitor.name.clone()), label);
+                            }
+                        }
+                    });
+                    let perf = settings.performance_mode;
+                    studio_toggle(ui, "Slow orbital drift", &mut settings.spin, palette);
+                    let spin = settings.spin && !perf;
+                    let speed_str = format!("{:.1}°/s", settings.spin_speed);
+                    full_width_slider(
+                        ui,
+                        "Drift speed",
+                        &speed_str,
+                        spin,
+                        palette,
+                        &mut settings.spin_speed,
+                        0.2..=20.0,
+                        true,
+                        false,
+                    );
+                    let mut fps_f = settings.wallpaper_fps as f32;
+                    let fps_str = format!("{} FPS", settings.wallpaper_fps);
+                    if full_width_slider(
+                        ui,
+                        "Frame rate",
+                        &fps_str,
+                        !perf && (settings.spin || settings.pulses || settings.backdrop.animates()),
+                        palette,
+                        &mut fps_f,
+                        15.0..=60.0,
+                        false,
+                        true,
+                    )
+                    .changed()
+                    {
+                        settings.wallpaper_fps = fps_f.round().clamp(15.0, 60.0) as u32;
+                    }
+                    studio_toggle(ui, "Pause during fullscreen apps", &mut settings.pause_on_fullscreen, palette);
+                    studio_toggle(ui, "Pause animation on battery", &mut settings.pause_on_battery, palette);
+                    studio_toggle(ui, "Interactive desktop (icons hidden)", &mut settings.desktop_interaction, palette);
+                });
+
+                ui.add_space(4.0);
+                settings_card(ui, "graph", "GRAPH", &mut self.sec_graph_open, palette, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                        if ui
+                            .add_enabled_ui(!busy_job, |ui| {
+                                bordered_action_btn(ui, "Relayout 3D", None, palette)
+                                    .on_hover_text("Clears pinned positions and runs a fresh 3D force layout")
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            response.command = Some(Command::Relayout);
+                        }
+                        if bordered_action_btn(ui, "Reset defaults", None, palette).clicked() {
+                            *settings = Settings { yaw: settings.yaw, pitch: settings.pitch, ..Settings::default() };
+                        }
+                        if input.wallpaper_shortcut.is_some()
+                            && bordered_action_btn(ui, "Quit", Some(palette.amber), palette).clicked()
+                        {
+                            response.command = Some(Command::Quit);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
             });
-            ui.add_space(4.0);
-        });
+    }
 }
 
 fn preview(text: &str) -> String {

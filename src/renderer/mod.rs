@@ -199,6 +199,7 @@ impl Camera {
         pulse_strength: f32,
         backdrop: BackdropStyle,
         node_style: NodeStyle,
+        focus_anim: [f32; 4],
     ) -> Globals {
         let eye = self.eye();
         let to_center = (eye - Vec3::from(bounds.center)).length();
@@ -226,6 +227,7 @@ impl Camera {
             teal_pulse: [teal[0], teal[1], teal[2], pulse_strength],
             amber_light: [amber[0], amber[1], amber[2], theme_colors.lightness],
             atmosphere: [self.yaw, self.pitch, backdrop.shader_id(), node_style.shader_id()],
+            focus_anim,
         }
     }
 }
@@ -441,6 +443,15 @@ pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highl
     let mut focus_edges = Vec::new();
     let mut drawn_edges = 0usize;
 
+    let mut neighbor_of_focus = vec![false; n];
+    if let Some(focus) = highlight.focus {
+        for &(neighbor, sim) in graph.adjacency_of(focus) {
+            if sim >= cache.threshold && time_active(neighbor) {
+                neighbor_of_focus[neighbor] = true;
+            }
+        }
+    }
+
     for &edge_idx in &cache.visible_edges {
         let e = &graph.edges[edge_idx];
         let (a, b) = (e.a as usize, e.b as usize);
@@ -453,13 +464,22 @@ pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highl
         let both_lit = lit[a] && lit[b];
         let seed = edge_pulse_seed(e.a, e.b);
 
-        let (color_a, color_b, width, pulse_seed) = if touches_focus {
-            let alpha = ((0.62 + 0.34 * strength).clamp(0.0, 1.0) * 255.0) as u8;
-            let other = if highlight.focus == Some(a) { b } else { a };
-            let other_tint = blend_rgb(focus_rgb, cache.colors[other], 0.32);
-            let ca = if highlight.focus == Some(a) { focus_rgb } else { other_tint };
-            let cb = if highlight.focus == Some(b) { focus_rgb } else { other_tint };
-            ([ca[0], ca[1], ca[2], alpha], [cb[0], cb[1], cb[2], alpha], 1.25 + 0.75 * strength, 10.0 + seed)
+        if touches_focus {
+            // Always orient focused edges `pos_a = focused node (along = 0.0) -> pos_b = neighbor (along = 1.0)`
+            // so the traveling highlight wave radiates outward on connect and retracts back on disconnect.
+            let focus_idx = highlight.focus.unwrap();
+            let other = if focus_idx == a { b } else { a };
+            let alpha = ((0.64 + 0.34 * strength).clamp(0.0, 1.0) * 255.0) as u8;
+            let other_tint = blend_rgb(focus_rgb, cache.colors[other], 0.35);
+            let instance = EdgeInstance {
+                a: graph.nodes[focus_idx].position,
+                b: graph.nodes[other].position,
+                color_a: [focus_rgb[0], focus_rgb[1], focus_rgb[2], alpha],
+                color_b: [other_tint[0], other_tint[1], other_tint[2], alpha],
+                width: 1.35 + 0.80 * strength,
+                pulse_seed: 10.0 + seed,
+            };
+            focus_edges.push(instance);
         } else {
             let soft_knee = |raw: f32| -> f32 {
                 let raw = raw.max(0.0);
@@ -482,21 +502,14 @@ pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highl
             let alpha = (alpha_f.clamp(0.0, 1.0) * 255.0) as u8;
             let ca = cache.colors[a];
             let cb = cache.colors[b];
-            ([ca[0], ca[1], ca[2], alpha], [cb[0], cb[1], cb[2], alpha], 0.75 + 0.55 * strength, seed)
-        };
-
-        let instance = EdgeInstance {
-            a: graph.nodes[a].position,
-            b: graph.nodes[b].position,
-            color_a,
-            color_b,
-            width,
-            pulse_seed,
-        };
-        if touches_focus {
-            focus_edges.push(instance);
-        } else {
-            edges.push(instance);
+            edges.push(EdgeInstance {
+                a: graph.nodes[a].position,
+                b: graph.nodes[b].position,
+                color_a: [ca[0], ca[1], ca[2], alpha],
+                color_b: [cb[0], cb[1], cb[2], alpha],
+                width: 0.75 + 0.55 * strength,
+                pulse_seed: seed,
+            });
         }
     }
     edges.extend(focus_edges);
@@ -507,7 +520,18 @@ pub fn build_scene(graph: &Graph, cache: &SceneCache, settings: &Settings, highl
     };
     let mut nodes: Vec<NodeInstance> = (0..n)
         .filter(|&i| lit[i] && Some(i) != highlight.focus)
-        .map(|i| instance(i, 255, if cache.is_hub[i] { 0.3 } else { 0.0 }))
+        .map(|i| {
+            // `0.45` tags direct neighbors of the focused node so the shader illuminates them
+            // right as the traveling highlight wave arrives along their connecting edge.
+            let emp = if neighbor_of_focus[i] {
+                0.45
+            } else if cache.is_hub[i] {
+                0.25
+            } else {
+                0.0
+            };
+            instance(i, 255, emp)
+        })
         .collect();
     if let Some(focus) = highlight.focus {
         let [r, g, b] = focus_rgb;
@@ -720,6 +744,7 @@ mod tests {
                     0.0,
                     BackdropStyle::Minimal,
                     NodeStyle::Starlight,
+                    [1.0, 0.0, 1.0, 0.0],
                 )
                 .view_proj,
         );

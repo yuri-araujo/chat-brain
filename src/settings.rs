@@ -43,6 +43,12 @@ pub struct Settings {
     pub cluster_labels: bool,
     /// Delicate traveling sparks along semantic filaments.
     pub pulses: bool,
+    /// Animate connection highlights traveling smoothly along edges on hover/unhover.
+    #[serde(default = "default_true")]
+    pub hover_highlight_anim: bool,
+    /// Freeze all background animations and transitions to render a zero-CPU/GPU still frame.
+    #[serde(default)]
+    pub performance_mode: bool,
     /// Viewing angle of the map in radians, shared by the explorer and the wallpaper:
     /// turn around the vertical axis, and elevation above the horizon.
     pub yaw: f32,
@@ -79,6 +85,8 @@ impl Default for Settings {
             labels: true,
             cluster_labels: true,
             pulses: true,
+            hover_highlight_anim: true,
+            performance_mode: false,
             yaw: 0.0,
             pitch: DEFAULT_PITCH,
             display: Display::Primary,
@@ -437,6 +445,10 @@ pub enum Display {
     Span,
     /// One monitor, by its system name; falls back to the primary when it is unplugged.
     Monitor(String),
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_dark_theme() -> ThemePreset {

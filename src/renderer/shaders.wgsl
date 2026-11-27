@@ -17,8 +17,10 @@ struct Globals {
     teal_pulse: vec4<f32>,
     // [amber.r, amber.g, amber.b, is_light (0.0 or 1.0)]
     amber_light: vec4<f32>,
-    // [yaw, pitch, backdrop_mode (0=Min,1=Orbs,2=Ribbons,3=Both), node_style (0=Star,1=Diamond,2=Rings)]
+    // [yaw, pitch, backdrop_mode (0=Min,1=Orbs,2=Ribbons,3=Both), node_style (0..7)]
     atmosphere: vec4<f32>,
+    // [wave_front (0..1), wave_dir (-1/0/+1), dim_blend (0..1), perf_mode (0/1)]
+    focus_anim: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -300,13 +302,33 @@ fn vs_node(
         return out;
     }
     let radius_px = clamp(radius * globals.screen.w / clip.w, globals.params.x, globals.params.y);
-    let halo_scale = select(HALO, HALO * 1.45, emphasis > 0.5);
-    let offset = quad_corner(vertex) * (radius_px * halo_scale + 2.0);
+    let is_focus_node = emphasis > 0.75;
+    let is_neighbor_node = emphasis > 0.35 && emphasis <= 0.75;
+    let wave_front = globals.focus_anim.x;
+    let dim_blend = globals.focus_anim.z;
+    // Neighbor nodes subtly swell & brighten right as the traveling connection highlight reaches them!
+    let arrival = smoothstep(0.60, 0.98, wave_front);
+    let node_boost = select(1.0, 1.0 + 0.16 * arrival, is_neighbor_node);
+    let eff_radius = radius_px * node_boost;
+    let halo_scale = select(HALO, HALO * 1.45, is_focus_node);
+    let offset = quad_corner(vertex) * (eff_radius * halo_scale + 2.0);
     out.clip = nudge(clip, offset);
     out.offset = offset;
     out.fog = fog_factor(clip.w);
-    out.color = vec4<f32>(fogged(color.rgb, clip.w), color.a);
-    out.radius = radius_px;
+    // Smoothly interpolate dimmed background nodes during focus connect/disconnect transitions.
+    var alpha = color.a;
+    if color.a < 0.5 {
+        alpha = mix(1.0, color.a, dim_blend);
+    }
+    var rgb = fogged(color.rgb, clip.w);
+    if is_neighbor_node {
+        // Gentle luminous arrival flash when the highlight wave reaches the neighbor node.
+        let pulse = sin(arrival * 3.14159265) * abs(globals.focus_anim.y);
+        let flash_col = select(vec3<f32>(1.0, 0.98, 0.92), globals.amber_light.rgb, globals.amber_light.w > 0.5);
+        rgb = mix(rgb, flash_col, clamp(0.14 * arrival + 0.36 * pulse, 0.0, 0.55));
+    }
+    out.color = vec4<f32>(rgb, alpha);
+    out.radius = eff_radius;
     out.emphasis = emphasis;
     return out;
 }
@@ -748,11 +770,40 @@ fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
     let end_bias = pow(abs(in.along * 2.0 - 1.0), 1.6);
     let taper = select(0.62 + 0.38 * end_bias, 0.88 + 0.12 * end_bias, focused);
 
+    let wave_front = globals.focus_anim.x;
+    let wave_dir = globals.focus_anim.y;
+    let dim_blend = globals.focus_anim.z;
+    let perf_mode = globals.focus_anim.w > 0.5;
+
     var rgb = in.color.rgb;
     var alpha = in.color.a * coverage * taper;
 
+    if focused {
+        // Traveling connection highlight wave along the edge trajectory (`along = 0` at focused node -> `1` at neighbor).
+        // Connecting: wave_front sweeps 0 -> 1 outward to neighbors.
+        // Disconnecting: wave_front sweeps 1 -> 0 back along the trajectory toward the node.
+        let lit = 1.0 - smoothstep(wave_front - 0.13, wave_front + 0.03, in.along);
+        let base_a = select(0.14, 0.18, is_light) * coverage * taper;
+        let full_a = in.color.a * coverage * taper;
+        alpha = mix(base_a, full_a, lit);
+
+        // Luminous leading/trailing energy crest riding right at the moving wave front.
+        let moving = abs(wave_dir);
+        if moving > 0.01 && !perf_mode {
+            let envelope = sin(clamp(wave_front, 0.0, 1.0) * 3.14159265);
+            let crest = exp(-pow((in.along - wave_front) / 0.085, 2.0)) * envelope * moving;
+            let crest_col = select(vec3<f32>(1.0, 0.98, 0.92), globals.amber_light.rgb, is_light);
+            rgb = mix(rgb, crest_col, clamp(crest * 0.82, 0.0, 0.88));
+            alpha = min(alpha + crest * coverage * select(0.55, 0.65, is_light), 1.0);
+        }
+    } else if in.color.a < 0.12 {
+        // Smoothly dim non-focused background filaments in sync with the focus transition.
+        let normal_a = min(in.color.a * 2.6, 0.28);
+        alpha = mix(normal_a, in.color.a, dim_blend) * coverage * taper;
+    }
+
     let pulse_global = globals.teal_pulse.w;
-    if pulse_global > 0.01 {
+    if pulse_global > 0.01 && !perf_mode {
         let seed = fract(in.pulse_seed);
         let speed = select(0.10 + 0.13 * seed, 0.28 + 0.14 * seed, focused);
         // Travel smoothly from -0.15 past 1.25 so comet tails exit cleanly without wrapping B->A.
@@ -762,7 +813,7 @@ fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
         let comet = in_tail * exp(-max(behind, 0.0) * select(16.0, 10.0, focused)) * smoothstep(0.0, 0.012, max(behind, 0.0));
         let tip = exp(-abs(in.along - head) * 85.0);
         let wave = max(comet * 0.72, tip);
-        let gate = select(step(0.62, fract(seed * 17.3)) * pulse_global * 0.55, 0.85 * pulse_global, focused);
+        let gate = select(step(0.62, fract(seed * 17.3)) * pulse_global * 0.55, 0.85 * pulse_global * smoothstep(0.75, 1.0, wave_front), focused);
         let boost = wave * gate;
         let spark_col = select(vec3<f32>(0.98, 0.96, 0.92), globals.amber_light.rgb, is_light);
         rgb = mix(rgb, spark_col, boost * 0.65);

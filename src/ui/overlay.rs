@@ -34,6 +34,7 @@ pub struct Overlay<'a> {
     pub labels: bool,
     pub cluster_labels: bool,
     pub date_format: DateFormat,
+    pub performance_mode: bool,
     pub time: f32,
 }
 
@@ -74,12 +75,16 @@ impl Overlay<'_> {
         if let Some(sel) = self.selected
             && let Some(at) = on_screen.iter().find(|(j, _)| *j == sel).map(|(_, at)| *at)
         {
-            let lock_t = ctx.animate_bool_with_time_and_easing(
-                Id::new(("reticle-lock", sel)),
-                true,
-                0.24,
-                egui::emath::easing::cubic_out,
-            );
+            let lock_t = if self.performance_mode {
+                1.0
+            } else {
+                ctx.animate_bool_with_time_and_easing(
+                    Id::new(("reticle-lock", sel)),
+                    true,
+                    0.24,
+                    egui::emath::easing::cubic_out,
+                )
+            };
             let center = to_points(at.screen);
             let base_r = renderer::node_radius_px(
                 self.scene.radii[sel] * 1.45,
@@ -88,7 +93,7 @@ impl Overlay<'_> {
                 self.pixel_ratio,
                 self.node_scale,
             ) / ppp;
-            let breath = 0.5 + 0.5 * (self.time * 2.2).sin();
+            let breath = if self.performance_mode { 0.5 } else { 0.5 + 0.5 * (self.time * 2.2).sin() };
             let lock_expand = (1.0 - lock_t) * 14.0;
             let outer_r = base_r + 6.0 + 2.0 * breath + lock_expand;
             let [ar, ag, ab] = self.palette.amber_rgb;
@@ -102,12 +107,16 @@ impl Overlay<'_> {
                 painter.line_segment([p0, p1], Stroke::new(1.0, tick_col));
             }
         }
-        let hover_t = ctx.animate_bool_with_time_and_easing(
-            Id::new("hover-reticle"),
-            self.hovered.is_some_and(|h| self.selected != Some(h)),
-            0.14,
-            egui::emath::easing::cubic_out,
-        );
+        let hover_t = if self.performance_mode {
+            if self.hovered.is_some_and(|h| self.selected != Some(h)) { 1.0 } else { 0.0 }
+        } else {
+            ctx.animate_bool_with_time_and_easing(
+                Id::new("hover-reticle"),
+                self.hovered.is_some_and(|h| self.selected != Some(h)),
+                0.14,
+                egui::emath::easing::cubic_out,
+            )
+        };
         if let Some(hov) = self.hovered
             && self.selected != Some(hov)
             && hover_t > 0.01
@@ -286,12 +295,16 @@ impl Overlay<'_> {
         }
 
         // Smoothly animated viewport- and HUD-clamped hover card.
-        let tip_t = ctx.animate_bool_with_time_and_easing(
-            Id::new(("hover-card", self.hovered)),
-            self.hovered.is_some(),
-            0.14,
-            egui::emath::easing::cubic_out,
-        );
+        let tip_t = if self.performance_mode {
+            if self.hovered.is_some() { 1.0 } else { 0.0 }
+        } else {
+            ctx.animate_bool_with_time_and_easing(
+                Id::new(("hover-card", self.hovered)),
+                self.hovered.is_some(),
+                0.14,
+                egui::emath::easing::cubic_out,
+            )
+        };
         if let Some(i) = self.hovered
             && tip_t > 0.01
             && let Some(at) = on_screen.iter().find(|(j, _)| *j == i).map(|(_, at)| *at)

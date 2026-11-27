@@ -111,7 +111,7 @@ fn check_size(device: &wgpu::Device, width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-/// Per-view camera and atmosphere uniform; 160 bytes, strictly 16-byte aligned.
+/// Per-view camera and atmosphere uniform; 176 bytes, strictly 16-byte aligned.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Globals {
@@ -129,6 +129,8 @@ pub struct Globals {
     pub amber_light: [f32; 4],
     /// `[yaw, pitch, backdrop_mode, node_style]`.
     pub atmosphere: [f32; 4],
+    /// `[wave_front (0..1), wave_dir (-1/0/+1), dim_blend (0..1), perf_mode (0/1)]`.
+    pub focus_anim: [f32; 4],
 }
 
 /// Most regions drawn in one frame: one per monitor.
