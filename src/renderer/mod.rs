@@ -8,7 +8,9 @@ use std::f32::consts::{PI, TAU};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::graph::Graph;
-use crate::settings::{BackdropStyle, BrainStructure, ColorMode, ColorPalette, MAX_PITCH, NodeStyle, Settings, ThemePreset};
+use crate::settings::{
+    AccentPreset, BackdropStyle, BrainStructure, ColorMode, ColorPalette, MAX_PITCH, NodeStyle, Settings, ThemePreset,
+};
 use crate::ui::theme::{self, Palette};
 use gpu::{EdgeInstance, Globals, NodeInstance};
 
@@ -341,7 +343,7 @@ pub struct Highlight<'a> {
 ///   pre-sorted descending edge prefix in O(visible_edges) instead of scanning all edges).
 /// - Scaled radii only multiply by `node_scale` without touching edges or colors.
 pub struct SceneCache {
-    color_key: (ColorMode, ColorPalette, ThemePreset, BrainStructure),
+    color_key: (ColorMode, ColorPalette, ThemePreset, AccentPreset, BrainStructure),
     link_share_bits: u32,
     node_scale_bits: u32,
     pub threshold: f32,
@@ -362,7 +364,7 @@ impl SceneCache {
         color_positions: &[[f32; 3]],
         settings: &Settings,
     ) -> &'a Self {
-        let color_key = (settings.color_mode, settings.color_palette, settings.theme, settings.structure);
+        let color_key = (settings.color_mode, settings.color_palette, settings.theme, settings.accent, settings.structure);
         let link_bits = settings.link_share.to_bits();
         let scale_bits = settings.node_scale.to_bits();
 
@@ -416,8 +418,8 @@ impl SceneCache {
 }
 
 fn compute_colors(graph: &Graph, color_positions: &[[f32; 3]], settings: &Settings) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
-    let palette = Palette::of(settings.theme);
-    let stops = palette_stops(settings.color_palette, settings.theme);
+    let palette = Palette::resolved(settings.theme, settings.accent);
+    let stops = palette_stops(settings.color_palette, settings.theme, settings.accent);
     let cluster_colors: Vec<[u8; 3]> = graph
         .clusters
         .iter()
@@ -481,7 +483,7 @@ pub fn build_base_edges(
     highlight: &Highlight,
 ) -> (Vec<EdgeInstance>, usize) {
     let n = graph.nodes.len();
-    let palette = Palette::of(settings.theme);
+    let palette = Palette::resolved(settings.theme, settings.accent);
     let has_static_filter = highlight.search.is_some() || highlight.cluster.is_some() || highlight.time_window.is_some();
 
     let time_active = |i: usize| -> bool {
@@ -565,7 +567,7 @@ pub fn build_interactive_scene(
     visible_edges: usize,
 ) -> Scene {
     let n = graph.nodes.len();
-    let palette = Palette::of(settings.theme);
+    let palette = Palette::resolved(settings.theme, settings.accent);
     let focus_rgb = highlight
         .focus
         .and_then(|i| cache.colors.get(i).copied())
@@ -719,8 +721,8 @@ fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 }
 
 /// Returns the curated sRGB color stops for `color_palette`, adapted cleanly for light vs. dark themes.
-pub fn palette_stops(color_palette: ColorPalette, theme_preset: ThemePreset) -> Vec<[u8; 3]> {
-    let pal = Palette::of(theme_preset);
+pub fn palette_stops(color_palette: ColorPalette, theme_preset: ThemePreset, accent: AccentPreset) -> Vec<[u8; 3]> {
+    let pal = Palette::resolved(theme_preset, accent);
     let light = pal.is_light;
     match color_palette {
         ColorPalette::ThemeMulti => theme::theme_multi_accents(theme_preset).to_vec(),
@@ -807,8 +809,14 @@ pub fn multi_stop_oklch(t: f32, stops: &[[u8; 3]], cyclic: bool) -> [u8; 3] {
 }
 
 /// Public helper so UI color legends match the 3D nodes across every mode and palette.
-pub fn legend_color(mode: ColorMode, color_palette: ColorPalette, theme_preset: ThemePreset, t: f32) -> [u8; 3] {
-    let stops = palette_stops(color_palette, theme_preset);
+pub fn legend_color(
+    mode: ColorMode,
+    color_palette: ColorPalette,
+    theme_preset: ThemePreset,
+    accent: AccentPreset,
+    t: f32,
+) -> [u8; 3] {
+    let stops = palette_stops(color_palette, theme_preset, accent);
     let is_light = Palette::of(theme_preset).is_light;
     match mode {
         ColorMode::Spectrum => multi_stop_oklch(t, &stops, true),
@@ -1177,8 +1185,8 @@ mod tests {
                 let s = Settings { color_mode: mode, color_palette: pal, ..settings.clone() };
                 let c = SceneCache::update(&mut cache, &graph, &positions, &s);
                 assert_eq!(c.colors.len(), graph.nodes.len());
-                let sample_a = legend_color(mode, pal, s.theme, 0.1);
-                let sample_b = legend_color(mode, pal, s.theme, 0.7);
+                let sample_a = legend_color(mode, pal, s.theme, s.accent, 0.1);
+                let sample_b = legend_color(mode, pal, s.theme, s.accent, 0.7);
                 assert_ne!(sample_a, sample_b, "{mode:?} / {pal:?} legend should vary across range");
             }
         }

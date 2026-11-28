@@ -1213,7 +1213,7 @@ impl ApplicationHandler for App {
                     }
                     Key::Character("t" | "T") => {
                         shared.settings.toggle_light_dark();
-                        theme::apply_preset(&view.egui_ctx, shared.settings.theme);
+                        theme::apply_preset(&view.egui_ctx, shared.settings.theme, shared.settings.accent);
                         view.scene_dirty = true;
                         view.base_edges_dirty = true;
                     }
@@ -1372,7 +1372,7 @@ impl View {
         let graph_renderer = GraphRenderer::new(&gpu.device, gpu.config.format);
 
         let egui_ctx = egui::Context::default();
-        theme::install(&egui_ctx, shared.settings.theme, shared.settings.font);
+        theme::install(&egui_ctx, shared.settings.theme, shared.settings.accent, shared.settings.font);
         theme::apply_performance_mode(&egui_ctx, shared.settings.performance_mode);
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -1410,7 +1410,7 @@ impl View {
             next_repaint: None,
             monitors,
             last_anim: None,
-            theme_colors: ThemeColors::from_palette(Palette::of(shared.settings.theme)),
+            theme_colors: ThemeColors::from_palette(Palette::resolved(shared.settings.theme, shared.settings.accent)),
             last_theme_blend: None,
             focus_anim: FocusAnim::new(),
             frozen_time: 0.0,
@@ -1879,7 +1879,7 @@ impl View {
             self.frozen_time = t;
             t
         };
-        let palette = Palette::of(shared.settings.theme);
+        let palette = Palette::resolved(shared.settings.theme, shared.settings.accent);
         let theme_blending = if perf_mode {
             self.theme_colors = ThemeColors::from_palette(palette);
             self.last_theme_blend = None;
@@ -2147,7 +2147,7 @@ impl View {
         self.egui_state.handle_platform_output(&self.window, full_output.platform_output);
 
         if ui_response.theme_changed {
-            theme::apply_preset(&self.egui_ctx, shared.settings.theme);
+            theme::apply_preset(&self.egui_ctx, shared.settings.theme, shared.settings.accent);
             self.window.request_redraw();
         }
         if ui_response.font_changed {

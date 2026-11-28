@@ -9,7 +9,7 @@ use egui::epaint::Shadow;
 use egui::epaint::text::{FontTweak, VariationCoords};
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Stroke, TextStyle, Theme};
 
-use crate::settings::{FontPreset, ThemePreset};
+use crate::settings::{AccentPreset, FontPreset, ThemePreset};
 
 /// Complete design token palette shared by the WGSL renderer and egui interface.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,8 +178,8 @@ impl Palette {
                 [205, 214, 244],  // Text #cdd6f4
                 [166, 173, 200],  // Subtext0 #a6adc8
                 [127, 132, 156],  // Overlay1 #7f849c
-                [148, 226, 213],  // Teal #94e2d5
-                [250, 179, 135],  // Peach #fab387
+                [203, 166, 247],  // Mauve #cba6f7
+                [243, 139, 168],  // Rose/Pink #f38ba8
             ),
             ThemePreset::TokyoNight => dark_palette(
                 [22, 22, 30],     // #16161e
@@ -187,8 +187,8 @@ impl Palette {
                 [192, 202, 245],  // #c0caf5
                 [169, 177, 214],  // #a9b1d6
                 [115, 122, 162],  // #737aa2
-                [125, 207, 255],  // #7dcfff
-                [224, 175, 104],  // #e0af68
+                [122, 162, 247],  // Blue #7aa2f7
+                [187, 154, 247],  // Violet #bb9af7
             ),
             ThemePreset::RosePine => dark_palette(
                 [19, 17, 29],     // #13111d
@@ -197,7 +197,7 @@ impl Palette {
                 [170, 166, 198],  // #aaa6c6
                 [128, 123, 158],  // #807b9e
                 [156, 207, 216],  // Foam #9ccfd8
-                [235, 188, 186],  // Rose #ebbcba
+                [235, 111, 146],  // Love #eb6f92
             ),
             ThemePreset::Nord => dark_palette(
                 [28, 33, 43],     // Deep Polar #1c212b
@@ -206,7 +206,7 @@ impl Palette {
                 [186, 196, 212],  // #bac4d4
                 [132, 144, 168],  // #8490a8
                 [136, 192, 208],  // Frost #88c0d0
-                [235, 203, 139],  // Aurora Yellow #ebcb8b
+                [180, 142, 173],  // Aurora Lavender #b48ead
             ),
             ThemePreset::GruvboxDark => dark_palette(
                 [29, 32, 33],     // bg0_h #1d2021
@@ -224,7 +224,7 @@ impl Palette {
                 [167, 176, 158],  // #a7b09e
                 [133, 146, 137],  // grey1 #859289
                 [131, 192, 146],  // aqua #83c092
-                [219, 188, 127],  // yellow #dbbc7f
+                [214, 153, 182],  // blossom plum #d699b6
             ),
             ThemePreset::Kanagawa => dark_palette(
                 [22, 22, 29],     // sumiInk0 #16161d
@@ -232,8 +232,8 @@ impl Palette {
                 [220, 215, 186],  // fujiWhite #dcd7ba
                 [178, 174, 152],  // #b2ae98
                 [132, 130, 116],  // #848274
-                [122, 168, 159],  // waveAqua2 #7aa89f
-                [230, 195, 132],  // carpYellow #e6c384
+                [126, 156, 216],  // crystalBlue #7e9cd8
+                [210, 126, 153],  // sakuraPink #d27e99
             ),
             ThemePreset::Dracula => dark_palette(
                 [30, 31, 41],     // #1e1f29
@@ -241,8 +241,8 @@ impl Palette {
                 [248, 248, 242],  // #f8f8f2
                 [186, 191, 214],  // #babfd6
                 [130, 140, 178],  // #828cb2
-                [139, 233, 253],  // Cyan #8be9fd
-                [255, 184, 108],  // Orange #ffb86c
+                [189, 147, 249],  // Purple #bd93f9
+                [255, 121, 198],  // Pink #ff79c6
             ),
             ThemePreset::OneDarkPro => dark_palette(
                 [28, 31, 38],     // #1c1f26
@@ -250,8 +250,8 @@ impl Palette {
                 [215, 220, 230],  // #d7dce6
                 [171, 178, 191],  // #abb2bf
                 [122, 130, 148],  // #7a8294
-                [86, 182, 194],   // Cyan #56b6c2
-                [229, 192, 123],  // Chalky #e5c07b
+                [97, 175, 239],   // Blue #61afef
+                [198, 120, 221],  // Purple #c678dd
             ),
             ThemePreset::MidnightBlue => dark_palette(
                 [11, 19, 43],     // #0b132b
@@ -259,8 +259,8 @@ impl Palette {
                 [235, 241, 252],  // #ebf1fc
                 [162, 178, 210],  // #a2b2d2
                 [114, 132, 168],  // #7284a8
-                [91, 192, 190],   // #5bc0be
-                [244, 192, 120],  // #f4c078
+                [104, 184, 252],  // Electric Sky
+                [168, 146, 250],  // Periwinkle Iris
             ),
             ThemePreset::Abyss => dark_palette(
                 [6, 10, 20],
@@ -268,8 +268,8 @@ impl Palette {
                 [232, 238, 248],
                 [154, 170, 196],
                 [110, 126, 154],
-                [96, 210, 228],
-                [244, 182, 108],
+                [86, 212, 236],   // Abyssal Cyan
+                [242, 118, 152],  // Deep Coral Pink
             ),
             ThemePreset::Bioluminescent => dark_palette(
                 [4, 12, 15],
@@ -277,8 +277,8 @@ impl Palette {
                 [228, 244, 242],
                 [146, 182, 186],
                 [102, 138, 144],
-                [76, 224, 196],
-                [248, 174, 114],
+                [76, 232, 196],   // Biolume Mint
+                [242, 116, 212],  // Electric Magenta
             ),
             ThemePreset::Forest => dark_palette(
                 [9, 16, 13],
@@ -286,8 +286,8 @@ impl Palette {
                 [234, 242, 236],
                 [160, 184, 170],
                 [114, 140, 126],
-                [104, 214, 164],
-                [236, 186, 108],
+                [96, 218, 156],   // Emerald
+                [108, 204, 224],  // Creek Cyan
             ),
             ThemePreset::Crimson => dark_palette(
                 [17, 10, 14],
@@ -295,8 +295,8 @@ impl Palette {
                 [245, 236, 239],
                 [192, 164, 174],
                 [144, 118, 128],
-                [240, 124, 146],
-                [242, 198, 126],
+                [244, 118, 148],  // Velvet Rose
+                [204, 138, 242],  // Orchid Lavender
             ),
 
             // ---------- Light Themes ----------
@@ -306,8 +306,8 @@ impl Palette {
                 [20, 23, 31],
                 [70, 78, 94],
                 [98, 106, 122],
-                [14, 138, 128],
-                [194, 120, 36],
+                [14, 138, 128],   // Ink Teal
+                [42, 102, 198],   // Cobalt Ink
             ),
             ThemePreset::CatppuccinLatte => light_palette(
                 [239, 241, 245],  // Base #eff1f5
@@ -315,8 +315,8 @@ impl Palette {
                 [76, 79, 105],    // Text #4c4f69
                 [108, 111, 133],  // Subtext0 #6c6f85
                 [132, 136, 156],
-                [23, 146, 153],   // Teal #179299
-                [224, 112, 42],   // Warm Peach
+                [136, 57, 239],   // Mauve #8839ef
+                [210, 15, 57],    // Red/Rose #d20f39
             ),
             ThemePreset::RosePineDawn => light_palette(
                 [250, 244, 237],  // Base #faf4ed
@@ -324,8 +324,8 @@ impl Palette {
                 [87, 82, 121],    // Text #575279
                 [121, 117, 147],  // Subtle #797593
                 [148, 143, 168],
-                [86, 148, 159],   // Foam #56949f
-                [215, 130, 126],  // Rose #d7827e
+                [40, 105, 131],   // Pine #286983
+                [180, 99, 122],   // Love #b4637a
             ),
             ThemePreset::EverforestLight => light_palette(
                 [253, 246, 227],  // bg0 #fdf6e3
@@ -334,7 +334,7 @@ impl Palette {
                 [122, 132, 120],  // grey2 #7a8478
                 [147, 159, 145],
                 [53, 167, 124],   // aqua #35a77c
-                [210, 148, 20],   // warm ochre
+                [175, 100, 145],  // wild plum
             ),
             ThemePreset::SolarizedLight => light_palette(
                 [253, 246, 227],  // base3 #fdf6e3
@@ -343,7 +343,7 @@ impl Palette {
                 [88, 110, 117],   // base01 #586e75
                 [116, 134, 140],
                 [42, 161, 152],   // cyan #2aa198
-                [181, 137, 0],    // yellow #b58900
+                [211, 54, 130],   // magenta #d33682
             ),
             ThemePreset::GruvboxLight => light_palette(
                 [251, 241, 199],  // bg0 #fbf1c7
@@ -352,7 +352,7 @@ impl Palette {
                 [102, 92, 84],    // fg3 #665c54
                 [136, 124, 112],
                 [66, 123, 88],    // aqua #427b58
-                [181, 118, 20],   // yellow #b57614
+                [175, 58, 3],     // terracotta orange #af3a03
             ),
             ThemePreset::SageGreen => light_palette(
                 [238, 243, 237],  // soft botanical sage
@@ -360,8 +360,8 @@ impl Palette {
                 [30, 44, 36],
                 [74, 94, 82],
                 [106, 126, 114],
-                [56, 126, 102],   // sage emerald
-                [186, 124, 58],   // warm honey ochre
+                [52, 128, 102],   // sage emerald
+                [124, 92, 168],   // wild lavender
             ),
             ThemePreset::WarmMinimalism => light_palette(
                 [247, 242, 235],  // warm linen #f7f2eb
@@ -369,8 +369,8 @@ impl Palette {
                 [44, 38, 34],
                 [102, 92, 84],
                 [136, 124, 114],
-                [92, 124, 116],   // muted slate-sage
-                [192, 116, 70],   // warm clay
+                [74, 122, 114],   // muted slate-sage
+                [192, 106, 68],   // warm clay
             ),
             ThemePreset::LavenderMist => light_palette(
                 [244, 241, 250],  // #f4f1fa
@@ -378,8 +378,8 @@ impl Palette {
                 [44, 38, 66],
                 [96, 88, 126],
                 [128, 120, 158],
-                [108, 92, 214],   // soft iris
-                [202, 118, 134],  // dusty rose
+                [108, 86, 214],   // soft iris
+                [196, 86, 132],   // dusty rose
             ),
             ThemePreset::MutedTerracotta => light_palette(
                 [246, 238, 232],  // warm plaster #f6eee8
@@ -387,8 +387,8 @@ impl Palette {
                 [52, 36, 32],
                 [112, 86, 78],
                 [144, 118, 108],
-                [72, 128, 118],   // muted eucalyptus
-                [196, 98, 66],    // muted terracotta
+                [64, 126, 116],   // muted eucalyptus
+                [196, 92, 62],    // muted terracotta
             ),
             ThemePreset::DustyPastels => light_palette(
                 [245, 241, 244],  // soft blush stone
@@ -396,8 +396,8 @@ impl Palette {
                 [48, 44, 56],
                 [104, 96, 114],
                 [136, 128, 146],
-                [92, 142, 154],   // dusty sea-glass
-                [208, 136, 112],  // dusty peach
+                [78, 124, 186],   // powder cobalt
+                [196, 98, 136],   // dusty rose
             ),
             ThemePreset::Mist => light_palette(
                 [240, 244, 249],
@@ -405,10 +405,52 @@ impl Palette {
                 [20, 28, 44],
                 [74, 88, 112],
                 [104, 118, 142],
-                [46, 108, 212],
-                [198, 102, 58],
+                [42, 108, 216],   // mist cobalt
+                [126, 82, 204],   // indigo violet
             ),
         }
+    }
+
+    /// Returns the resolved palette for `preset` with an optional user `AccentPreset` override.
+    pub const fn resolved(preset: ThemePreset, accent: AccentPreset) -> Self {
+        Self::of(preset).with_accent(accent)
+    }
+
+    /// Applies an `AccentPreset` override to primary (`teal`) and heading/eyebrow (`amber`) accents,
+    /// tuned cleanly for dark vs. light themes.
+    pub const fn with_accent(mut self, accent: AccentPreset) -> Self {
+        let pair: Option<([u8; 3], [u8; 3])> = match (accent, self.is_light) {
+            (AccentPreset::ThemeDefault, _) => None,
+            (AccentPreset::IceBlue, false) => Some(([106, 184, 254], [156, 174, 255])),
+            (AccentPreset::IceBlue, true) => Some(([34, 108, 212], [68, 92, 204])),
+            (AccentPreset::Cyan, false) => Some(([76, 220, 232], [116, 198, 252])),
+            (AccentPreset::Cyan, true) => Some(([14, 142, 158], [32, 116, 196])),
+            (AccentPreset::Violet, false) => Some(([178, 142, 252], [214, 146, 248])),
+            (AccentPreset::Violet, true) => Some(([118, 66, 212], [154, 68, 198])),
+            (AccentPreset::Rose, false) => Some(([238, 128, 172], [248, 114, 152])),
+            (AccentPreset::Rose, true) => Some(([196, 62, 118], [210, 48, 92])),
+            (AccentPreset::Coral, false) => Some(([246, 144, 120], [250, 126, 134])),
+            (AccentPreset::Coral, true) => Some(([204, 84, 58], [210, 68, 86])),
+            (AccentPreset::Emerald, false) => Some(([88, 220, 166], [104, 210, 208])),
+            (AccentPreset::Emerald, true) => Some(([26, 146, 104], [24, 134, 144])),
+            (AccentPreset::Amber, false) => Some(([90, 209, 200], [242, 184, 114])),
+            (AccentPreset::Amber, true) => Some(([14, 138, 128], [194, 120, 36])),
+            (AccentPreset::Monochrome, false) => Some(([176, 188, 206], [228, 234, 244])),
+            (AccentPreset::Monochrome, true) => Some(([78, 88, 106], [36, 42, 54])),
+        };
+        if let Some((primary, heading)) = pair {
+            self.teal_rgb = primary;
+            self.amber_rgb = heading;
+            self.teal = Color32::from_rgb(primary[0], primary[1], primary[2]);
+            self.amber = Color32::from_rgb(heading[0], heading[1], heading[2]);
+            let user_b = if self.is_light {
+                mix_rgb(self.bg, primary, 8, 100)
+            } else {
+                mix_rgb(self.bg, primary, 13, 100)
+            };
+            self.user_bubble = rgba(user_b[0], user_b[1], user_b[2], if self.is_light { 154 } else { 136 });
+        }
+        self
     }
 
     pub fn bg_f32(&self) -> [f32; 3] {
@@ -676,7 +718,7 @@ pub fn serif_italic() -> FontFamily {
     FontFamily::Name("serif-italic".into())
 }
 
-pub fn install(ctx: &egui::Context, preset: ThemePreset, font: FontPreset) {
+pub fn install(ctx: &egui::Context, preset: ThemePreset, accent: AccentPreset, font: FontPreset) {
     apply_font(ctx, font);
     // Keep egui's default `round_text_to_pixels = true`: epaint packs glyph quads tightly to
     // their bitmap bounds, so disabling pixel snapping lets fractional layout coordinates
@@ -684,7 +726,7 @@ pub fn install(ctx: &egui::Context, preset: ThemePreset, font: FontPreset) {
     ctx.options_mut(|o| {
         o.tessellation_options.round_text_to_pixels = true;
     });
-    apply_preset(ctx, preset);
+    apply_preset(ctx, preset, accent);
     for theme in [Theme::Dark, Theme::Light] {
         ctx.style_mut_of(theme, |style| {
             style.animation_time = 0.16;
@@ -723,8 +765,8 @@ pub fn apply_font(ctx: &egui::Context, font: FontPreset) {
     ctx.set_fonts(fonts(font));
 }
 
-pub fn apply_preset(ctx: &egui::Context, preset: ThemePreset) {
-    let p = Palette::of(preset);
+pub fn apply_preset(ctx: &egui::Context, preset: ThemePreset, accent: AccentPreset) {
+    let p = Palette::resolved(preset, accent);
     let egui_theme = if p.is_light { Theme::Light } else { Theme::Dark };
     ctx.set_theme(egui_theme);
     ctx.set_visuals_of(egui_theme, visuals(p));
@@ -1053,7 +1095,7 @@ mod tests {
     #[test]
     fn install_enables_pixel_snapped_text_and_spaced_scrollbars() {
         let ctx = egui::Context::default();
-        install(&ctx, ThemePreset::Obsidian, FontPreset::Inter);
+        install(&ctx, ThemePreset::Obsidian, AccentPreset::ThemeDefault, FontPreset::Inter);
         assert!(ctx.options(|o| o.tessellation_options.round_text_to_pixels));
         let scroll = ctx.global_style().spacing.scroll;
         assert!(!scroll.floating);
@@ -1067,9 +1109,11 @@ mod tests {
             apply_font(&ctx, font);
         }
         for preset in ThemePreset::ALL {
-            apply_preset(&ctx, preset);
-            let p = Palette::of(preset);
-            assert_eq!(p.is_light, preset.is_light());
+            for accent in AccentPreset::ALL {
+                apply_preset(&ctx, preset, accent);
+                let p = Palette::resolved(preset, accent);
+                assert_eq!(p.is_light, preset.is_light());
+            }
         }
     }
 }

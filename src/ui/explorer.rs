@@ -19,8 +19,8 @@ use crate::graph::insights::{self, format_compact, format_with_commas};
 use crate::importer::parser::Message;
 use crate::renderer;
 use crate::settings::{
-    BackdropStyle, BrainStructure, ColorMode, ColorPalette, DateFormat, Display, FontPreset, LayoutEngine, NodeStyle,
-    Settings, ThemePreset,
+    AccentPreset, BackdropStyle, BrainStructure, ColorMode, ColorPalette, DateFormat, Display, FontPreset,
+    LayoutEngine, NodeStyle, Settings, ThemePreset,
 };
 use crate::wallpaper::{self, Monitor};
 
@@ -86,6 +86,8 @@ pub struct Explorer {
     sec_graph_open: bool,
     /// Expanded/collapsed state of the bottom-right Insights HUD card.
     stats_open: bool,
+    /// When true, the Insights widget slides horizontally to its per-widget settings page.
+    stats_settings: bool,
     /// Temporary "Copied" confirmation badge keyed by button id.
     copied_tag: Option<(String, Instant)>,
     help_open: bool,
@@ -197,6 +199,7 @@ impl Explorer {
             sec_sync_open: true,
             sec_graph_open: true,
             stats_open: true,
+            stats_settings: false,
             copied_tag: None,
             help_open: false,
         }
@@ -364,11 +367,12 @@ impl Explorer {
         let palette = input.palette;
         let (graph, conn) = (input.graph, input.conn);
         let base_edge_inputs = |s: &Settings| {
-            (s.link_share.to_bits(), s.link_brightness.to_bits(), s.color_mode, s.color_palette, s.theme)
+            (s.link_share.to_bits(), s.link_brightness.to_bits(), s.color_mode, s.color_palette, s.theme, s.accent)
         };
         let before_edges = base_edge_inputs(input.settings);
         let before_node_scale = input.settings.node_scale.to_bits();
         let before_theme = input.settings.theme;
+        let before_accent = input.settings.accent;
         let before_font = input.settings.font;
         let before_perf = input.settings.performance_mode;
         let before_structure = input.settings.structure;
@@ -578,7 +582,7 @@ impl Explorer {
         }
 
         // Bottom-right semi-transparent Insights HUD card (auto-hides while conversation card is open).
-        self.insights_panel(&ctx, &input, bottom_pad, &mut picked);
+        self.insights_panel(&ctx, &mut input, bottom_pad, &mut picked);
 
         if before_edges != base_edge_inputs(input.settings) {
             response.base_edges_changed = true;
@@ -593,6 +597,9 @@ impl Explorer {
             } else {
                 input.settings.last_light_theme = input.settings.theme;
             }
+            response.theme_changed = true;
+        }
+        if before_accent != input.settings.accent {
             response.theme_changed = true;
         }
         if before_font != input.settings.font {
@@ -844,8 +851,9 @@ impl Explorer {
     }
 
     /// Semi-transparent smoked-glass Insights card anchored in the bottom-right corner.
-    /// Smoothly hides while the right-side conversation card is open and collapses cleanly on click.
-    fn insights_panel(&mut self, ctx: &egui::Context, input: &Input, bottom_pad: f32, picked: &mut Option<usize>) {
+    /// Smoothly hides while the right-side conversation card is open, collapses on click,
+    /// and slides horizontally to a dedicated widget-settings page for customizing visible metrics.
+    fn insights_panel(&mut self, ctx: &egui::Context, input: &mut Input, bottom_pad: f32, picked: &mut Option<usize>) {
         let area = input.area;
         let palette = input.palette;
         let ins = &input.graph.insights;
@@ -863,6 +871,7 @@ impl Explorer {
 
         let card_id = Id::new("brain-insights-hud");
         let open_t = anim_bool(ctx, card_id.with("open"), self.stats_open, 0.22);
+        let slide_t = anim_bool(ctx, card_id.with("settings-slide"), self.stats_settings, 0.24);
         let slide_y = 14.0 * (1.0 - vis_t);
         let anchor = Pos2::new(area.max.x - MARGIN, area.max.y - bottom_pad + slide_y);
 
@@ -877,46 +886,174 @@ impl Explorer {
                     ui.set_width(STATS_WIDTH);
                     ui.spacing_mut().item_spacing.y = 1.0;
 
-                    // Clickable header row: INSIGHTS eyebrow + chat count + rotating chevron.
+                    // Header row: left title (or ← Back when on settings page) + count + settings icon + chevron.
                     let hdr_w = ui.available_width();
-                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(Vec2::new(hdr_w, 20.0), Sense::click());
-                    let hdr_hov = hdr_resp.hovered();
-                    let hdr_tip = if self.stats_open { "Collapse insights" } else { "Expand insights" };
-                    if hdr_resp.on_hover_text(hdr_tip).clicked() {
+                    let (hdr_rect, _) = ui.allocate_exact_size(Vec2::new(hdr_w, 20.0), Sense::hover());
+                    let cy = hdr_rect.center().y;
+
+                    // Interactive zones: right chevron (collapse), settings button (slide page), main title bar.
+                    let chev_rect = Rect::from_center_size(Pos2::new(hdr_rect.right() - 8.0, cy), Vec2::new(18.0, 20.0));
+                    let gear_rect = Rect::from_center_size(Pos2::new(hdr_rect.right() - 28.0, cy), Vec2::new(18.0, 20.0));
+                    let show_gear = self.stats_open || open_t > 0.15;
+                    let main_right = if show_gear { gear_rect.left() - 2.0 } else { chev_rect.left() - 2.0 };
+                    let main_rect = Rect::from_min_max(hdr_rect.min, Pos2::new(main_right.max(hdr_rect.left() + 40.0), hdr_rect.max.y));
+
+                    let chev_resp = ui
+                        .interact(chev_rect, card_id.with("hdr-chev"), Sense::click())
+                        .on_hover_text(if self.stats_open { "Collapse insights" } else { "Expand insights" });
+                    let gear_resp = if show_gear {
+                        Some(
+                            ui.interact(gear_rect, card_id.with("hdr-gear"), Sense::click())
+                                .on_hover_text(if self.stats_settings {
+                                    "Back to insights"
+                                } else {
+                                    "Customize insights widget"
+                                }),
+                        )
+                    } else {
+                        None
+                    };
+                    let main_tip = if self.stats_settings {
+                        "Back to insights"
+                    } else if self.stats_open {
+                        "Collapse insights"
+                    } else {
+                        "Expand insights"
+                    };
+                    let main_resp = ui
+                        .interact(main_rect, card_id.with("hdr-main"), Sense::click())
+                        .on_hover_text(main_tip);
+
+                    if chev_resp.clicked() {
                         self.stats_open = !self.stats_open;
+                        if !self.stats_open {
+                            self.stats_settings = false;
+                        }
+                    } else if gear_resp.as_ref().is_some_and(egui::Response::clicked) {
+                        self.stats_settings = !self.stats_settings;
+                        self.stats_open = true;
+                    } else if main_resp.clicked() {
+                        if self.stats_settings {
+                            self.stats_settings = false;
+                        } else {
+                            self.stats_open = !self.stats_open;
+                        }
                     }
-                    let hov_t = anim_bool(ctx, card_id.with("hdr-hov"), hdr_hov, 0.13);
+
+                    let main_hov = anim_bool(ctx, card_id.with("hdr-main-hov"), main_resp.hovered(), 0.13);
+                    let chev_hov = anim_bool(ctx, card_id.with("hdr-chev-hov"), chev_resp.hovered(), 0.13);
+                    let gear_hov = anim_bool(
+                        ctx,
+                        card_id.with("hdr-gear-hov"),
+                        gear_resp.as_ref().is_some_and(egui::Response::hovered),
+                        0.13,
+                    );
+
                     let p = ui.painter();
-                    if hov_t > 0.01 {
+                    if main_hov > 0.01 {
                         p.rect_filled(
-                            hdr_rect.expand2(Vec2::new(4.0, 1.5)),
+                            main_rect.expand2(Vec2::new(4.0, 1.0)),
                             6.0,
-                            lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t),
+                            lerp_color(Color32::TRANSPARENT, palette.subtle, main_hov),
                         );
                     }
-                    let cy = hdr_rect.center().y;
-                    let title_g = p.layout_no_wrap("INSIGHTS".to_owned(), FontId::monospace(9.8), palette.amber);
-                    p.galley(Pos2::new(hdr_rect.left(), cy - title_g.size().y * 0.5), title_g, palette.amber);
+                    if chev_hov > 0.01 {
+                        p.rect_filled(chev_rect, 5.5, lerp_color(Color32::TRANSPARENT, palette.subtle, chev_hov));
+                    }
+
+                    // Cross-sliding header titles clipped cleanly inside `main_rect`.
+                    let title_clip = p.with_clip_rect(main_rect.expand2(Vec2::new(2.0, 2.0)));
+                    if slide_t < 0.998 {
+                        let a = 1.0 - slide_t;
+                        let shift_x = -slide_t * 24.0;
+                        let count_str = format!("{} CHATS", format_with_commas(ins.total_chats as u64));
+                        let tcol = Color32::from_rgba_unmultiplied(
+                            palette.amber.r(),
+                            palette.amber.g(),
+                            palette.amber.b(),
+                            (255.0 * a) as u8,
+                        );
+                        let count_g = title_clip.layout_no_wrap(count_str, FontId::monospace(9.8), tcol);
+                        title_clip.galley(
+                            Pos2::new(main_rect.left() + shift_x, cy - count_g.size().y * 0.5),
+                            count_g,
+                            tcol,
+                        );
+                    }
+                    if slide_t > 0.002 {
+                        let a = slide_t;
+                        let shift_x = (1.0 - slide_t) * 24.0;
+                        let base_arrow = lerp_color(palette.ink_muted, palette.teal, main_hov);
+                        let arrow_col = Color32::from_rgba_unmultiplied(
+                            base_arrow.r(),
+                            base_arrow.g(),
+                            base_arrow.b(),
+                            (255.0 * a) as u8,
+                        );
+                        // Crisp left-pointing back arrow vector.
+                        let ax = main_rect.left() + 2.0 + shift_x;
+                        let ast = Stroke::new(1.35, arrow_col);
+                        title_clip.line_segment([Pos2::new(ax + 7.5, cy), Pos2::new(ax + 1.0, cy)], ast);
+                        title_clip.line_segment([Pos2::new(ax + 4.0, cy - 3.0), Pos2::new(ax + 1.0, cy)], ast);
+                        title_clip.line_segment([Pos2::new(ax + 4.0, cy + 3.0), Pos2::new(ax + 1.0, cy)], ast);
+
+                        let lbl_col = Color32::from_rgba_unmultiplied(
+                            palette.teal.r(),
+                            palette.teal.g(),
+                            palette.teal.b(),
+                            (255.0 * a) as u8,
+                        );
+                        let cfg_g = title_clip.layout_no_wrap("WIDGET SETTINGS".to_owned(), FontId::monospace(9.6), lbl_col);
+                        title_clip.galley(
+                            Pos2::new(main_rect.left() + 14.0 + shift_x, cy - cfg_g.size().y * 0.5),
+                            cfg_g,
+                            lbl_col,
+                        );
+                    }
+
+                    // Crisp 2-rail tune/sliders vector button for opening the widget settings screen.
+                    if show_gear {
+                        let gear_vis = open_t.clamp(0.0, 1.0);
+                        let bg_t = gear_hov.max(slide_t * 0.55);
+                        if bg_t > 0.01 {
+                            let bg = lerp_color(Color32::TRANSPARENT, palette.subtle, bg_t * gear_vis);
+                            p.rect_filled(gear_rect, 5.5, bg);
+                        }
+                        let base_col = lerp_color(
+                            lerp_color(palette.ink_faint, palette.ink, gear_hov),
+                            palette.teal,
+                            slide_t,
+                        );
+                        let icon_col = Color32::from_rgba_unmultiplied(
+                            base_col.r(),
+                            base_col.g(),
+                            base_col.b(),
+                            (255.0 * gear_vis) as u8,
+                        );
+                        let gc = gear_rect.center();
+                        let rail_st = Stroke::new(1.15, icon_col);
+                        // Top slider rail + dot (slides right when active)
+                        let y_top = gc.y - 2.6;
+                        let y_bot = gc.y + 2.6;
+                        p.line_segment([Pos2::new(gc.x - 4.8, y_top), Pos2::new(gc.x + 4.8, y_top)], rail_st);
+                        p.line_segment([Pos2::new(gc.x - 4.8, y_bot), Pos2::new(gc.x + 4.8, y_bot)], rail_st);
+                        let knob1_x = gc.x - 1.8 + 3.6 * slide_t;
+                        let knob2_x = gc.x + 1.8 - 3.6 * slide_t;
+                        p.circle_filled(Pos2::new(knob1_x, y_top), 1.85, icon_col);
+                        p.circle_filled(Pos2::new(knob2_x, y_bot), 1.85, icon_col);
+                    }
 
                     // Rotating chevron: down when expanded, pointing up when collapsed (since anchored at bottom).
-                    let chev_c = Pos2::new(hdr_rect.right() - 7.0, cy);
+                    let chev_c = chev_rect.center();
                     let angle = std::f32::consts::PI * (1.0 - open_t);
                     let (sin_a, cos_a) = angle.sin_cos();
                     let rot = |v: Vec2| {
                         Pos2::new(chev_c.x + v.x * cos_a - v.y * sin_a, chev_c.y + v.x * sin_a + v.y * cos_a)
                     };
-                    let chev_col = lerp_color(palette.ink_muted, palette.ink, hov_t.max(open_t * 0.35));
+                    let chev_col = lerp_color(palette.ink_muted, palette.ink, chev_hov.max(main_hov * 0.5).max(open_t * 0.35));
                     let st = Stroke::new(1.4, chev_col);
                     p.line_segment([rot(Vec2::new(-3.5, -1.6)), rot(Vec2::new(0.0, 2.0))], st);
                     p.line_segment([rot(Vec2::new(0.0, 2.0)), rot(Vec2::new(3.5, -1.6))], st);
-
-                    let count_str = format!("{} CHATS", format_with_commas(ins.total_chats as u64));
-                    let count_g = p.layout_no_wrap(count_str, FontId::monospace(9.4), palette.ink_faint);
-                    p.galley(
-                        Pos2::new(hdr_rect.right() - 20.0 - count_g.size().x, cy - count_g.size().y * 0.5),
-                        count_g,
-                        palette.ink_faint,
-                    );
 
                     if open_t <= 0.002 {
                         return;
@@ -931,37 +1068,48 @@ impl Explorer {
                     );
                     ui.add_space(2.0 * open_t);
 
-                    let mut render_rows = |ui: &mut egui::Ui| {
+                    let cfg_snapshot = input.settings.insights;
+                    let mut open_settings_clicked = false;
+
+                    let mut render_stats_page = |ui: &mut egui::Ui| {
+                        let mut shown_any = false;
                         if ins.dated_chats > 0 && ins.span_days > 0 {
-                            let avg_str = if ins.avg_chats_per_day >= 10.0 {
-                                format!("{:.1} / d", ins.avg_chats_per_day)
-                            } else {
-                                format!("{:.2} / d", ins.avg_chats_per_day)
-                            };
-                            let tip = format!(
-                                "{:.2} chats/day across {} days ({:.1}/day on active days)",
-                                ins.avg_chats_per_day,
-                                format_with_commas(ins.span_days),
-                                ins.avg_chats_per_active_day
-                            );
-                            insight_row(ui, "Avg chats / day", &avg_str, Some(palette.teal), false, palette)
-                                .on_hover_text(tip);
-
-                            let pct = (ins.active_days as f64 / ins.span_days as f64) * 100.0;
-                            let active_str = format!("{}d · {:.0}%", format_with_commas(ins.active_days), pct);
-                            let active_tip = match (ins.first_day_unix, ins.last_day_unix) {
-                                (Some(lo), Some(hi)) => format!(
-                                    "Chatted on {} of {} days ({} → {})",
-                                    format_with_commas(ins.active_days),
+                            if cfg_snapshot.avg_chats_per_day {
+                                shown_any = true;
+                                let avg_str = if ins.avg_chats_per_day >= 10.0 {
+                                    format!("{:.1} / d", ins.avg_chats_per_day)
+                                } else {
+                                    format!("{:.2} / d", ins.avg_chats_per_day)
+                                };
+                                let tip = format!(
+                                    "{:.2} chats/day across {} days ({:.1}/day on active days)",
+                                    ins.avg_chats_per_day,
                                     format_with_commas(ins.span_days),
-                                    super::format_date(lo, date_fmt),
-                                    super::format_date(hi, date_fmt),
-                                ),
-                                _ => format!("{} active days", format_with_commas(ins.active_days)),
-                            };
-                            insight_row(ui, "Active days", &active_str, None, false, palette).on_hover_text(active_tip);
+                                    ins.avg_chats_per_active_day
+                                );
+                                insight_row(ui, "Avg chats / day", &avg_str, Some(palette.teal), false, palette)
+                                    .on_hover_text(tip);
+                            }
 
-                            if ins.longest_streak_days > 0 {
+                            if cfg_snapshot.active_days {
+                                shown_any = true;
+                                let pct = (ins.active_days as f64 / ins.span_days as f64) * 100.0;
+                                let active_str = format!("{}d · {:.0}%", format_with_commas(ins.active_days), pct);
+                                let active_tip = match (ins.first_day_unix, ins.last_day_unix) {
+                                    (Some(lo), Some(hi)) => format!(
+                                        "Chatted on {} of {} days ({} → {})",
+                                        format_with_commas(ins.active_days),
+                                        format_with_commas(ins.span_days),
+                                        super::format_date(lo, date_fmt),
+                                        super::format_date(hi, date_fmt),
+                                    ),
+                                    _ => format!("{} active days", format_with_commas(ins.active_days)),
+                                };
+                                insight_row(ui, "Active days", &active_str, None, false, palette).on_hover_text(active_tip);
+                            }
+
+                            if cfg_snapshot.longest_streak && ins.longest_streak_days > 0 {
+                                shown_any = true;
                                 let streak_str = if ins.longest_streak_days == 1 {
                                     "1 day".to_owned()
                                 } else {
@@ -979,14 +1127,20 @@ impl Explorer {
                                     .on_hover_text(streak_tip);
                             }
 
-                            if let Some((day_ts, cnt)) = ins.busiest_day {
+                            if cfg_snapshot.busiest_day
+                                && let Some((day_ts, cnt)) = ins.busiest_day
+                            {
+                                shown_any = true;
                                 let day_fmt = super::format_date(day_ts, date_fmt);
                                 let busy_str = format!("{cnt} · {day_fmt}");
                                 let busy_tip = format!("Peak single day: {cnt} chats started on {day_fmt}");
                                 insight_row(ui, "Busiest day", &busy_str, None, false, palette).on_hover_text(busy_tip);
                             }
 
-                            if let Some((hour, cnt, share)) = ins.peak_hour {
+                            if cfg_snapshot.peak_hour
+                                && let Some((hour, cnt, share)) = ins.peak_hour
+                            {
+                                shown_any = true;
                                 let next_h = (hour + 1) % 24;
                                 let hour_str = format!("{hour:02}:00 · {:.0}%", share * 100.0);
                                 let hour_tip = format!(
@@ -997,7 +1151,10 @@ impl Explorer {
                                 insight_row(ui, "Peak hour", &hour_str, None, false, palette).on_hover_text(hour_tip);
                             }
 
-                            if let Some((wd, cnt, share)) = ins.peak_weekday {
+                            if cfg_snapshot.peak_weekday
+                                && let Some((wd, cnt, share)) = ins.peak_weekday
+                            {
+                                shown_any = true;
                                 let wd_str = format!("{} · {:.0}%", insights::weekday_short(wd), share * 100.0);
                                 let wd_tip = format!(
                                     "{} is your most active weekday ({} chats)",
@@ -1008,7 +1165,8 @@ impl Explorer {
                             }
                         }
 
-                        if ins.total_messages > 0 {
+                        if cfg_snapshot.messages && ins.total_messages > 0 {
+                            shown_any = true;
                             let msg_str =
                                 format!("{} · {:.1}/chat", format_compact(ins.total_messages), ins.avg_msgs_per_chat);
                             let assistant = ins.total_messages.saturating_sub(ins.user_messages);
@@ -1021,7 +1179,8 @@ impl Explorer {
                             insight_row(ui, "Messages", &msg_str, None, false, palette).on_hover_text(msg_tip);
                         }
 
-                        if ins.est_words > 0 {
+                        if cfg_snapshot.est_words && ins.est_words > 0 {
+                            shown_any = true;
                             let words_str = format!("~{}", format_compact(ins.est_words));
                             let novels = ins.est_words as f64 / 80_000.0;
                             let words_tip = if novels >= 0.5 {
@@ -1036,7 +1195,10 @@ impl Explorer {
                             insight_row(ui, "Est. words", &words_str, None, false, palette).on_hover_text(words_tip);
                         }
 
-                        if let Some((node_idx, first_ts)) = ins.first_chat {
+                        if cfg_snapshot.first_chat
+                            && let Some((node_idx, first_ts)) = ins.first_chat
+                        {
+                            shown_any = true;
                             let date_str = super::format_date(first_ts, date_fmt);
                             let resp = insight_row(ui, "First chat", &date_str, Some(palette.teal), true, palette)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1046,17 +1208,26 @@ impl Explorer {
                             }
                         }
 
-                        if let Some((node_idx, cnt)) = ins.longest_chat {
+                        if cfg_snapshot.longest_chat
+                            && let Some((node_idx, cnt)) = ins.longest_chat
+                        {
+                            shown_any = true;
                             let val = format!("{} msgs", format_with_commas(cnt));
                             let resp = insight_row(ui, "Longest chat", &val, Some(palette.amber), true, palette)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(format!("Click to jump to longest conversation ({} messages)", format_with_commas(cnt)));
+                                .on_hover_text(format!(
+                                    "Click to jump to longest conversation ({} messages)",
+                                    format_with_commas(cnt)
+                                ));
                             if resp.clicked() {
                                 *picked = Some(node_idx);
                             }
                         }
 
-                        if let Some((node_idx, deg)) = ins.top_hub {
+                        if cfg_snapshot.most_connected
+                            && let Some((node_idx, deg)) = ins.top_hub
+                        {
+                            shown_any = true;
                             let val = format!("{} links", format_with_commas(deg as u64));
                             let resp = insight_row(ui, "Most connected", &val, Some(palette.teal), true, palette)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1068,26 +1239,137 @@ impl Explorer {
                                 *picked = Some(node_idx);
                             }
                         }
+
+                        if !shown_any {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("All metrics hidden")
+                                        .font(FontId::proportional(11.4))
+                                        .color(palette.ink_faint),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            Button::new(
+                                                RichText::new("Configure →")
+                                                    .font(FontId::monospace(9.8))
+                                                    .color(palette.teal),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        open_settings_clicked = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                        }
                     };
 
-                    let h_id = card_id.with("measured-h");
-                    if open_t >= 0.998 {
-                        let start_y = ui.cursor().top();
-                        render_rows(ui);
-                        let measured = (ui.cursor().top() - start_y).max(1.0);
-                        ctx.data_mut(|d| d.insert_temp(h_id, measured));
-                    } else {
-                        let full_h: f32 = ctx.data(|d| d.get_temp(h_id)).unwrap_or(200.0);
-                        let cur_h = (full_h * open_t).max(1.0);
-                        let (clip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cur_h), Sense::hover());
-                        let content_rect = Rect::from_min_size(
-                            Pos2::new(clip_rect.left(), clip_rect.top()),
-                            Vec2::new(clip_rect.width(), full_h + 12.0),
+                    let mut cfg_mut = input.settings.insights;
+                    let mut render_settings_page = |ui: &mut egui::Ui| {
+                        insight_toggle_row(ui, "Avg chats / day", &mut cfg_mut.avg_chats_per_day, palette);
+                        insight_toggle_row(ui, "Active days", &mut cfg_mut.active_days, palette);
+                        insight_toggle_row(ui, "Busiest day", &mut cfg_mut.busiest_day, palette);
+                        insight_toggle_row(ui, "Peak hour", &mut cfg_mut.peak_hour, palette);
+                        insight_toggle_row(ui, "Peak weekday", &mut cfg_mut.peak_weekday, palette);
+                        insight_toggle_row(ui, "Messages", &mut cfg_mut.messages, palette);
+                        insight_toggle_row(ui, "First chat", &mut cfg_mut.first_chat, palette);
+                        insight_toggle_row(ui, "Longest streak", &mut cfg_mut.longest_streak, palette);
+                        insight_toggle_row(ui, "Est. words", &mut cfg_mut.est_words, palette);
+                        insight_toggle_row(ui, "Longest chat", &mut cfg_mut.longest_chat, palette);
+                        insight_toggle_row(ui, "Most connected", &mut cfg_mut.most_connected, palette);
+
+                        ui.add_space(3.0);
+                        let (sep, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [Pos2::new(sep.left(), sep.center().y), Pos2::new(sep.right(), sep.center().y)],
+                            Stroke::new(1.0, palette.line),
                         );
-                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
-                        child.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
-                        child.multiply_opacity(open_t);
-                        render_rows(&mut child);
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            let all_on = cfg_mut.is_all_enabled();
+                            let all_lbl = if all_on { "All shown" } else { "Show all" };
+                            let all_col = if all_on { palette.ink_faint } else { palette.teal };
+                            if ui
+                                .add_enabled(
+                                    !all_on,
+                                    Button::new(RichText::new(all_lbl).font(FontId::monospace(9.6)).color(all_col))
+                                        .frame(false),
+                                )
+                                .clicked()
+                            {
+                                cfg_mut = crate::settings::InsightsConfig::all_enabled();
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let is_def = cfg_mut == crate::settings::InsightsConfig::default();
+                                let rst_col = if is_def { palette.ink_faint } else { palette.amber };
+                                if ui
+                                    .add_enabled(
+                                        !is_def,
+                                        Button::new(RichText::new("Defaults").font(FontId::monospace(9.6)).color(rst_col))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    cfg_mut = crate::settings::InsightsConfig::default();
+                                }
+                            });
+                        });
+                    };
+
+                    let h_stats_id = card_id.with("measured-h-stats");
+                    let h_cfg_id = card_id.with("measured-h-cfg");
+
+                    if open_t >= 0.998 && slide_t <= 0.002 {
+                        let start_y = ui.cursor().top();
+                        render_stats_page(ui);
+                        let measured = (ui.cursor().top() - start_y).max(1.0);
+                        ctx.data_mut(|d| d.insert_temp(h_stats_id, measured));
+                    } else if open_t >= 0.998 && slide_t >= 0.998 {
+                        let start_y = ui.cursor().top();
+                        render_settings_page(ui);
+                        let measured = (ui.cursor().top() - start_y).max(1.0);
+                        ctx.data_mut(|d| d.insert_temp(h_cfg_id, measured));
+                    } else {
+                        let stats_h: f32 = ctx.data(|d| d.get_temp(h_stats_id)).unwrap_or(146.0);
+                        let cfg_h: f32 = ctx.data(|d| d.get_temp(h_cfg_id)).unwrap_or(258.0);
+                        let target_h = stats_h + (cfg_h - stats_h) * slide_t;
+                        let cur_h = (target_h * open_t).max(1.0);
+                        let w = ui.available_width();
+                        let (clip_rect, _) = ui.allocate_exact_size(Vec2::new(w, cur_h), Sense::hover());
+                        let slide_span = w + 16.0;
+                        let combined_clip = clip_rect.intersect(ui.clip_rect());
+
+                        if slide_t < 0.998 {
+                            let x = clip_rect.left() - slide_t * slide_span;
+                            let rect = Rect::from_min_size(Pos2::new(x, clip_rect.top()), Vec2::new(w, stats_h + 24.0));
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                            child.set_clip_rect(combined_clip);
+                            child.multiply_opacity(open_t * (1.0 - slide_t * 0.72));
+                            let sy = child.cursor().top();
+                            render_stats_page(&mut child);
+                            let measured = (child.cursor().top() - sy).max(1.0);
+                            ctx.data_mut(|d| d.insert_temp(h_stats_id, measured));
+                        }
+                        if slide_t > 0.002 {
+                            let x = clip_rect.left() + (1.0 - slide_t) * slide_span;
+                            let rect = Rect::from_min_size(Pos2::new(x, clip_rect.top()), Vec2::new(w, cfg_h + 24.0));
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                            child.set_clip_rect(combined_clip);
+                            child.multiply_opacity(open_t * (0.28 + 0.72 * slide_t));
+                            let sy = child.cursor().top();
+                            render_settings_page(&mut child);
+                            let measured = (child.cursor().top() - sy).max(1.0);
+                            ctx.data_mut(|d| d.insert_temp(h_cfg_id, measured));
+                        }
+                    }
+
+                    input.settings.insights = cfg_mut;
+                    if open_settings_clicked {
+                        self.stats_settings = true;
                     }
                 });
             });
@@ -1114,9 +1396,10 @@ impl Explorer {
         let color_mode = input.settings.color_mode;
         let color_palette = input.settings.color_palette;
         let theme_preset = input.settings.theme;
+        let accent_preset = input.settings.accent;
         let pal_name = color_palette.label().to_uppercase();
         // Smooth capsule color legend matching the active 3D node coloring mode & palette.
-        let legend_sample = |t: f32| renderer::legend_color(color_mode, color_palette, theme_preset, t);
+        let legend_sample = |t: f32| renderer::legend_color(color_mode, color_palette, theme_preset, accent_preset, t);
         let first_rgb = legend_sample(0.0);
         let last_rgb = legend_sample(1.0);
         let first_col = Color32::from_rgb(first_rgb[0], first_rgb[1], first_rgb[2]);
@@ -2010,6 +2293,51 @@ fn insight_row(
     resp
 }
 
+/// Compact toggle row tailored for the Insights widget settings screen (matches `insight_row` density).
+fn insight_toggle_row(ui: &mut egui::Ui, label: &str, on: &mut bool, palette: Palette) -> egui::Response {
+    let w = ui.available_width();
+    let h = 20.5;
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let id = ui.id().with(("insight-toggle", label));
+    let on_t = anim_bool(ui.ctx(), id.with("on"), *on, 0.16);
+    let hov_t = anim_bool(ui.ctx(), id.with("hov"), resp.hovered(), 0.12);
+
+    let p = ui.painter();
+    if hov_t > 0.01 {
+        p.rect_filled(
+            rect.expand2(Vec2::new(4.0, 0.0)),
+            5.5,
+            lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t),
+        );
+    }
+
+    let cy = rect.center().y;
+    let label_col = lerp_color(palette.ink_faint, palette.ink, (0.35 + 0.65 * on_t).max(hov_t * 0.85));
+    let label_g = p.layout_no_wrap(label.to_owned(), FontId::proportional(11.3), label_col);
+    p.galley(Pos2::new(rect.left(), cy - label_g.size().y * 0.5 - 0.3), label_g, label_col);
+
+    // Compact 25×13.5 pill switch aligned flush right.
+    let sw_w = 25.0;
+    let sw_h = 13.5;
+    let sw_rect = Rect::from_center_size(Pos2::new(rect.right() - sw_w * 0.5, cy), Vec2::new(sw_w, sw_h));
+    let track_off = lerp_color(palette.extreme_bg, palette.hovered, hov_t * 0.4);
+    let track_fill = lerp_color(track_off, palette.teal, on_t);
+    let track_border = lerp_color(lerp_color(palette.line, palette.line_strong, hov_t), palette.teal, on_t);
+    p.rect(sw_rect, sw_h * 0.5, track_fill, Stroke::new(0.9, track_border), egui::StrokeKind::Inside);
+
+    let thumb_r = 4.6;
+    let x_off = sw_rect.left() + sw_h * 0.5;
+    let x_on = sw_rect.right() - sw_h * 0.5;
+    let thumb_x = x_off + (x_on - x_off) * on_t;
+    let thumb_col = lerp_color(palette.ink_muted, Color32::WHITE, on_t);
+    p.circle_filled(Pos2::new(thumb_x, cy), thumb_r, thumb_col);
+    resp
+}
+
 fn ellipsize(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> String {
     if p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x <= max_w {
         return text.to_owned();
@@ -2350,9 +2678,22 @@ fn paint_theme_swatch(p: &egui::Painter, center_left: Pos2, preset: ThemePreset)
     p.circle_filled(Pos2::new(center_left.x + 21.0, center_left.y), 3.6, pal.amber);
 }
 
+/// Paints a compact 2-dot swatch previewing an `AccentPreset` (primary + heading text) on `theme_preset`.
+fn paint_accent_swatch(p: &egui::Painter, center_left: Pos2, accent: AccentPreset, theme_preset: ThemePreset) {
+    let pal = Palette::resolved(theme_preset, accent);
+    p.circle_filled(Pos2::new(center_left.x + 4.0, center_left.y), 3.7, pal.teal);
+    p.circle_filled(Pos2::new(center_left.x + 13.0, center_left.y), 3.7, pal.amber);
+}
+
 /// Paints a compact 5-dot chromatic swatch previewing a `ColorPalette` under the active theme.
-fn paint_color_palette_swatch(p: &egui::Painter, center_left: Pos2, color_palette: ColorPalette, theme_preset: ThemePreset) {
-    let stops = renderer::palette_stops(color_palette, theme_preset);
+fn paint_color_palette_swatch(
+    p: &egui::Painter,
+    center_left: Pos2,
+    color_palette: ColorPalette,
+    theme_preset: ThemePreset,
+    accent: AccentPreset,
+) {
+    let stops = renderer::palette_stops(color_palette, theme_preset, accent);
     for idx in 0..5 {
         let t = idx as f32 / 4.0;
         let [r, g, b] = renderer::multi_stop_oklch(t, &stops, false);
@@ -2786,6 +3127,46 @@ impl Explorer {
                             }
                         });
 
+                    ui.label(RichText::new("Accent color").font(FontId::proportional(12.2)).color(palette.ink));
+                    let active_theme_for_accent = settings.theme;
+                    egui::ComboBox::from_id_salt("Accent color")
+                        .selected_text(
+                            RichText::new(settings.accent.label())
+                                .font(FontId::proportional(12.2))
+                                .color(palette.ink),
+                        )
+                        .width(ui.available_width())
+                        .height(260.0)
+                        .show_ui(ui, |ui| {
+                            for acc in AccentPreset::ALL {
+                                let selected = settings.accent == acc;
+                                let row_w = ui.available_width().max(200.0);
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
+                                let hov_t = ui.ctx().animate_bool_with_time_and_easing(
+                                    resp.id.with("hov"),
+                                    resp.hovered(),
+                                    ctx_anim(ui.ctx(), 0.12),
+                                    cubic_out,
+                                );
+                                let p = ui.painter();
+                                if selected {
+                                    p.rect(rect, 6.0, palette.subtle, Stroke::new(1.0, palette.line_strong), egui::StrokeKind::Inside);
+                                } else if hov_t > 0.01 {
+                                    p.rect_filled(rect, 6.0, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
+                                }
+                                let cy = rect.center().y;
+                                paint_accent_swatch(p, Pos2::new(rect.left() + 8.0, cy), acc, active_theme_for_accent);
+                                let font = FontId::new(12.0, if selected { theme::semibold() } else { FontFamily::Proportional });
+                                let col = if selected { palette.ink } else { lerp_color(palette.ink_muted, palette.ink, hov_t) };
+                                let g = p.layout_no_wrap(acc.label().to_owned(), font, col);
+                                p.galley(Pos2::new(rect.left() + 30.0, cy - g.size().y * 0.5 - 0.3), g, col);
+                                if resp.clicked() {
+                                    settings.accent = acc;
+                                    ui.close();
+                                }
+                            }
+                        });
+
                     labelled_combo(ui, "Font", palette, settings.font.label().to_owned(), 280.0, |ui| {
                         for font in FontPreset::ALL {
                             ui.selectable_value(&mut settings.font, font, font.label());
@@ -2806,6 +3187,7 @@ impl Explorer {
 
                     ui.label(RichText::new("Color palette").font(FontId::proportional(12.2)).color(palette.ink));
                     let active_theme = settings.theme;
+                    let active_accent = settings.accent;
                     egui::ComboBox::from_id_salt("Color palette")
                         .selected_text(
                             RichText::new(settings.color_palette.label())
@@ -2832,7 +3214,7 @@ impl Explorer {
                                     p.rect_filled(rect, 6.0, lerp_color(Color32::TRANSPARENT, palette.hovered, hov_t));
                                 }
                                 let cy = rect.center().y;
-                                paint_color_palette_swatch(p, Pos2::new(rect.left() + 8.0, cy), pal_opt, active_theme);
+                                paint_color_palette_swatch(p, Pos2::new(rect.left() + 8.0, cy), pal_opt, active_theme, active_accent);
                                 let font = FontId::new(12.0, if selected { theme::semibold() } else { FontFamily::Proportional });
                                 let col = if selected { palette.ink } else { lerp_color(palette.ink_muted, palette.ink, hov_t) };
                                 let g = p.layout_no_wrap(pal_opt.label().to_owned(), font, col);

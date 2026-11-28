@@ -32,6 +32,9 @@ pub struct Settings {
     #[serde(default)]
     pub layout_engine: LayoutEngine,
     pub theme: ThemePreset,
+    /// Optional UI accent & heading text color override (`ThemeDefault` uses the theme's own accents).
+    #[serde(default)]
+    pub accent: AccentPreset,
     /// Most recently chosen dark theme, restored when toggling back from a light theme.
     #[serde(default = "default_dark_theme")]
     pub last_dark_theme: ThemePreset,
@@ -55,6 +58,9 @@ pub struct Settings {
     /// Show the semi-transparent bottom-right Insights statistics card.
     #[serde(default = "default_true")]
     pub show_stats: bool,
+    /// Per-metric visibility toggles for the bottom-right Insights widget.
+    #[serde(default)]
+    pub insights: InsightsConfig,
     /// Delicate traveling sparks along semantic filaments.
     pub pulses: bool,
     /// Animate connection highlights traveling smoothly along edges on hover/unhover.
@@ -105,6 +111,7 @@ impl Default for Settings {
             structure: BrainStructure::default(),
             layout_engine: LayoutEngine::default(),
             theme: ThemePreset::Obsidian,
+            accent: AccentPreset::default(),
             last_dark_theme: ThemePreset::Obsidian,
             last_light_theme: ThemePreset::Paper,
             font: FontPreset::default(),
@@ -114,6 +121,7 @@ impl Default for Settings {
             labels: true,
             cluster_labels: true,
             show_stats: true,
+            insights: InsightsConfig::default(),
             pulses: true,
             hover_highlight_anim: true,
             performance_mode: false,
@@ -131,6 +139,62 @@ impl Default for Settings {
             browser_sync_port: DEFAULT_SYNC_PORT,
             browser_sync_token: String::new(),
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct InsightsConfig {
+    pub avg_chats_per_day: bool,
+    pub active_days: bool,
+    pub busiest_day: bool,
+    pub peak_hour: bool,
+    pub peak_weekday: bool,
+    pub messages: bool,
+    pub first_chat: bool,
+    pub longest_streak: bool,
+    pub est_words: bool,
+    pub longest_chat: bool,
+    pub most_connected: bool,
+}
+
+impl Default for InsightsConfig {
+    fn default() -> Self {
+        Self {
+            avg_chats_per_day: true,
+            active_days: true,
+            busiest_day: true,
+            peak_hour: true,
+            peak_weekday: true,
+            messages: true,
+            first_chat: true,
+            longest_streak: false,
+            est_words: false,
+            longest_chat: false,
+            most_connected: false,
+        }
+    }
+}
+
+impl InsightsConfig {
+    pub fn all_enabled() -> Self {
+        Self {
+            avg_chats_per_day: true,
+            active_days: true,
+            busiest_day: true,
+            peak_hour: true,
+            peak_weekday: true,
+            messages: true,
+            first_chat: true,
+            longest_streak: true,
+            est_words: true,
+            longest_chat: true,
+            most_connected: true,
+        }
+    }
+
+    pub fn is_all_enabled(&self) -> bool {
+        *self == Self::all_enabled()
     }
 }
 
@@ -485,6 +549,57 @@ impl FontPreset {
             Self::Modern => "Segoe UI (System)",
             Self::Humanist => "Calibri (System)",
             Self::Editorial => "Georgia (System)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum AccentPreset {
+    /// Use the active theme's own signature accent & heading colors.
+    #[default]
+    ThemeDefault,
+    /// Cool ice-blue interactive accent + crisp periwinkle headings.
+    IceBlue,
+    /// Electric cyan interactive accent + sky-blue headings.
+    Cyan,
+    /// Luminous violet interactive accent + orchid headings.
+    Violet,
+    /// Rose-pink interactive accent + vivid rose headings.
+    Rose,
+    /// Vivid coral interactive accent + warm blush headings.
+    Coral,
+    /// Fresh emerald interactive accent + mint-teal headings.
+    Emerald,
+    /// Classic studio teal interactive accent + warm gold headings.
+    Amber,
+    /// Minimalist neutral ink & silver monochrome headings.
+    Monochrome,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 9] = [
+        Self::ThemeDefault,
+        Self::IceBlue,
+        Self::Cyan,
+        Self::Violet,
+        Self::Rose,
+        Self::Coral,
+        Self::Emerald,
+        Self::Amber,
+        Self::Monochrome,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThemeDefault => "Theme default",
+            Self::IceBlue => "Ice Blue",
+            Self::Cyan => "Electric Cyan",
+            Self::Violet => "Violet",
+            Self::Rose => "Rose",
+            Self::Coral => "Coral",
+            Self::Emerald => "Emerald",
+            Self::Amber => "Warm Gold",
+            Self::Monochrome => "Monochrome",
         }
     }
 }
