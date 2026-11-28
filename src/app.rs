@@ -27,6 +27,8 @@ use crate::ui::overlay::Overlay;
 use crate::ui::theme::{self, Palette};
 use crate::wallpaper::{self, Monitor, Region};
 #[cfg(windows)]
+use crate::wallpaper::tray::{TrayAction, TrayIcon};
+#[cfg(windows)]
 use crate::wallpaper::windows::{self as win_wp, Wallpaper};
 
 const DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -97,6 +99,18 @@ pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: Path
     } else {
         (None, None)
     };
+    #[cfg(windows)]
+    let (tray_icon, tray_rx) = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let icon = match TrayIcon::start(tx, sync_wake.clone(), wallpaper.is_some()) {
+            Ok(icon) => Some(icon),
+            Err(err) => {
+                eprintln!("system tray icon unavailable: {err:#}");
+                None
+            }
+        };
+        (icon, rx)
+    };
     let mut app = App {
         shared: Shared {
             bounds: initial_bounds,
@@ -129,11 +143,19 @@ pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: Path
         error: None,
         #[cfg(windows)]
         wallpaper,
+        #[cfg(windows)]
+        tray_icon,
+        #[cfg(windows)]
+        tray_rx,
     };
     if sqlite::has_pending_embeddings(&app.shared.conn).unwrap_or(false) {
         app.shared.start_pending_embed();
     }
     event_loop.run_app(&mut app)?;
+    #[cfg(windows)]
+    {
+        app.tray_icon = None;
+    }
     app.shared.sync_server = None;
     app.shared.persist()?;
     app.error.map_or(Ok(()), Err)
@@ -561,6 +583,10 @@ struct App {
     error: Option<anyhow::Error>,
     #[cfg(windows)]
     wallpaper: Option<Wallpaper>,
+    #[cfg(windows)]
+    tray_icon: Option<TrayIcon>,
+    #[cfg(windows)]
+    tray_rx: std::sync::mpsc::Receiver<TrayAction>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1023,6 +1049,65 @@ impl App {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn poll_tray(&mut self, event_loop: &ActiveEventLoop) {
+        while let Ok(action) = self.tray_rx.try_recv() {
+            match action {
+                TrayAction::ToggleExplorer => {
+                    if let Some(wallpaper) = self.wallpaper.as_ref() {
+                        wallpaper.request_toggle();
+                        let _ = self.maintain_wallpaper(event_loop);
+                    } else if let Some(view) = self.view.as_ref() {
+                        view.window.set_minimized(false);
+                        view.window.focus_window();
+                        view.window.request_redraw();
+                    }
+                }
+                TrayAction::SwitchToWallpaper => {
+                    if self.wallpaper.is_none()
+                        && let Ok(exe) = wallpaper::startup::preferred_exe_path()
+                    {
+                        let _ = self.shared.persist();
+                        if let Err(err) = std::process::Command::new(exe).arg("wallpaper").spawn() {
+                            self.shared.import_error = Some((format!("Error: {err}"), Instant::now()));
+                            if let Some(view) = self.view.as_ref() {
+                                view.window.request_redraw();
+                            }
+                        } else {
+                            event_loop.exit();
+                            return;
+                        }
+                    }
+                }
+                TrayAction::RefreshSync => {
+                    self.shared.request_browser_refresh(30);
+                    if let Some(view) = self.view.as_ref() {
+                        view.window.request_redraw();
+                    }
+                }
+                TrayAction::ToggleAutostart => {
+                    let next = !self.shared.settings.launch_at_startup;
+                    match wallpaper::startup::set_enabled(next) {
+                        Ok(()) => {
+                            self.shared.settings.launch_at_startup = next;
+                            let _ = self.shared.persist();
+                        }
+                        Err(err) => {
+                            self.shared.import_error = Some((format!("Error: {err}"), Instant::now()));
+                        }
+                    }
+                    if let Some(view) = self.view.as_ref() {
+                        view.window.request_redraw();
+                    }
+                }
+                TrayAction::Quit => {
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
+    }
+
     /// Leaves the explorer window: back to the wallpaper in a wallpaper session, else quits.
     fn close(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(windows)]
@@ -1360,12 +1445,16 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
         self.poll_import();
+        #[cfg(windows)]
+        self.poll_tray(event_loop);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_import();
+        #[cfg(windows)]
+        self.poll_tray(event_loop);
         #[cfg(windows)]
         if let Err(error) = self.maintain_wallpaper(event_loop) {
             self.fail(event_loop, error);
@@ -2316,6 +2405,13 @@ impl View {
         if ui_response.layout_engine_changed {
             shared.settings.structure = BrainStructure::Nebula;
             shared.start_relayout();
+            self.window.request_redraw();
+        }
+        if ui_response.autostart_changed {
+            if let Err(err) = wallpaper::startup::set_enabled(shared.settings.launch_at_startup) {
+                shared.settings.launch_at_startup = wallpaper::startup::is_enabled();
+                shared.import_error = Some((format!("Error: {err}"), Instant::now()));
+            }
             self.window.request_redraw();
         }
         if ui_response.sync_changed {

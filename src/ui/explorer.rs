@@ -155,6 +155,8 @@ pub struct Response {
     pub structure_changed: bool,
     /// Base 3D layout engine changed (triggers background relayout).
     pub layout_engine_changed: bool,
+    /// Windows logon startup toggle changed.
+    pub autostart_changed: bool,
     /// Move the camera to this node.
     pub focus: Option<usize>,
     pub command: Option<Command>,
@@ -171,6 +173,7 @@ impl Response {
         self.sync_changed |= other.sync_changed;
         self.structure_changed |= other.structure_changed;
         self.layout_engine_changed |= other.layout_engine_changed;
+        self.autostart_changed |= other.autostart_changed;
         self.focus = other.focus.or(self.focus);
         self.command = other.command.or(self.command);
     }
@@ -389,6 +392,7 @@ impl Explorer {
         let before_perf = input.settings.performance_mode;
         let before_structure = input.settings.structure;
         let before_layout_engine = input.settings.layout_engine;
+        let before_autostart = input.settings.launch_at_startup;
         let before_sync = (
             input.settings.browser_sync_enabled,
             input.settings.browser_sync_auto_capture,
@@ -627,6 +631,9 @@ impl Explorer {
         }
         if before_layout_engine != input.settings.layout_engine {
             response.layout_engine_changed = true;
+        }
+        if before_autostart != input.settings.launch_at_startup {
+            response.autostart_changed = true;
         }
         if before_sync
             != (
@@ -3348,6 +3355,9 @@ impl Explorer {
                     studio_toggle(ui, "Pause during fullscreen apps", &mut settings.pause_on_fullscreen, palette);
                     studio_toggle(ui, "Pause animation on battery", &mut settings.pause_on_battery, palette);
                     studio_toggle(ui, "Interactive desktop (icons hidden)", &mut settings.desktop_interaction, palette);
+                    #[cfg(windows)]
+                    studio_toggle(ui, "Start wallpaper with Windows", &mut settings.launch_at_startup, palette)
+                        .on_hover_text("Automatically launch Chat Brain silently as your desktop wallpaper on Windows sign-in");
                 });
 
                 ui.add_space(4.0);
@@ -3488,6 +3498,7 @@ impl Explorer {
                             *settings = Settings {
                                 yaw: settings.yaw,
                                 pitch: settings.pitch,
+                                launch_at_startup: settings.launch_at_startup,
                                 browser_sync_enabled: settings.browser_sync_enabled,
                                 browser_sync_auto_capture: settings.browser_sync_auto_capture,
                                 browser_sync_port: settings.browser_sync_port,

@@ -1,6 +1,9 @@
 //! Desktop wallpaper integration. All undocumented Explorer behaviour stays in `windows`;
 //! this module decides which part of the desktop each map copy covers.
 
+pub mod startup;
+#[cfg(windows)]
+pub mod tray;
 #[cfg(windows)]
 pub mod windows;
 

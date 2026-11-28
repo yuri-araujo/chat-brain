@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod database;
 mod graph;
@@ -49,6 +51,22 @@ fn usage() -> &'static str {
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        // Release builds use the Windows GUI subsystem so boot-time wallpaper launches have zero
+        // console window flash; attach to a parent terminal only when invoked with CLI commands.
+        let wants_console = std::env::args()
+            .skip(1)
+            .any(|a| matches!(a.as_str(), "-h" | "--help" | "import" | "relayout"));
+        if wants_console {
+            unsafe {
+                let _ = windows::Win32::System::Console::AttachConsole(
+                    windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
+                );
+            }
+        }
+    }
+
     let mut raw = std::env::args().skip(1);
     let mut db_override: Option<PathBuf> = None;
     let mut model_override: Option<PathBuf> = None;

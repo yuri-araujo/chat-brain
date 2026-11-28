@@ -86,6 +86,9 @@ pub struct Settings {
     pub pause_on_battery: bool,
     /// With desktop icons hidden, the wallpaper itself takes the mouse.
     pub desktop_interaction: bool,
+    /// Automatically launch Chat Brain in wallpaper mode when signing in to Windows.
+    #[serde(default)]
+    pub launch_at_startup: bool,
     /// Listen on `127.0.0.1` for the companion browser extension to sync new chats automatically.
     #[serde(default = "default_true")]
     pub browser_sync_enabled: bool,
@@ -134,6 +137,7 @@ impl Default for Settings {
             pause_on_fullscreen: true,
             pause_on_battery: true,
             desktop_interaction: true,
+            launch_at_startup: false,
             browser_sync_enabled: true,
             browser_sync_auto_capture: true,
             browser_sync_port: DEFAULT_SYNC_PORT,
@@ -810,6 +814,7 @@ impl Settings {
             settings.browser_sync_token = generate_sync_token();
         }
         settings = settings.sanitized();
+        settings.launch_at_startup = crate::wallpaper::startup::is_enabled();
         if needs_token {
             settings.save(conn)?;
         }
