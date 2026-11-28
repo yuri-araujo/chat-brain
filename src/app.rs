@@ -147,18 +147,65 @@ struct ImportJob {
     refit_camera: bool,
 }
 
-/// Smooth 3D cubic-out interpolation between live brain structure shapes.
+/// Choreographed 3D sculptural morph between brain structures or base layout engines:
+/// each node glides along a curved orbital arc with a subtle staggered wave delay and
+/// quintic smootherstep easing so particles visibly flow and fold into the new shape.
+const MORPH_DURATION_SECS: f32 = 1.25;
+const MORPH_STAGGER: f32 = 0.26;
+const MORPH_SWIRL_RAD: f32 = 0.58;
+
 struct StructureMorph {
     active: BrainStructure,
     from: Vec<[f32; 3]>,
     target: Vec<[f32; 3]>,
+    /// Per-node wave delay in `0..=MORPH_STAGGER` so the reshaping ripples organically across the brain.
+    stagger: Vec<f32>,
+    /// Shared pivot center for the curved orbital swirl arc.
+    pivot: [f32; 3],
     progress: f32,
     last_frame: Option<Instant>,
 }
 
 impl StructureMorph {
     fn settled(active: BrainStructure, positions: Vec<[f32; 3]>) -> Self {
-        Self { active, from: positions.clone(), target: positions, progress: 1.0, last_frame: None }
+        let pivot = Bounds::of(&positions).center;
+        Self {
+            active,
+            from: positions.clone(),
+            target: positions,
+            stagger: Vec::new(),
+            pivot,
+            progress: 1.0,
+            last_frame: None,
+        }
+    }
+
+    fn begin(active: BrainStructure, from: Vec<[f32; 3]>, target: Vec<[f32; 3]>, graph: &Graph) -> Self {
+        let b_from = Bounds::of(&from);
+        let b_to = Bounds::of(&target);
+        let pivot = [
+            0.5 * (b_from.center[0] + b_to.center[0]),
+            0.5 * (b_from.center[1] + b_to.center[1]),
+            0.5 * (b_from.center[2] + b_to.center[2]),
+        ];
+        let max_r = b_to.radius.max(1e-3);
+        let stagger = target
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let dx = p[0] - b_to.center[0];
+                let dy = p[1] - b_to.center[1];
+                let dz = p[2] - b_to.center[2];
+                let rad = ((dx * dx + dy * dy + dz * dz).sqrt() / max_r).clamp(0.0, 1.0);
+                let cluster_phase = graph
+                    .node_cluster
+                    .get(i)
+                    .and_then(|&cid| graph.clusters.get(cid))
+                    .map_or(0.0, |c| c.hue_slot);
+                ((0.68 * rad + 0.32 * cluster_phase) * MORPH_STAGGER).clamp(0.0, MORPH_STAGGER)
+            })
+            .collect();
+        Self { active, from, target, stagger, pivot, progress: 0.0, last_frame: Some(Instant::now()) }
     }
 
     fn is_moving(&self) -> bool {
@@ -202,9 +249,42 @@ impl Shared {
         Ok(())
     }
 
-    fn reload_graph(&mut self, mut graph: Graph) {
+    fn reload_graph(&mut self, mut graph: Graph, morph_from_previous: bool) {
         self.sync_state.set_conversation_count(graph.nodes.len());
         let target = graph::structure::generate(&graph, self.settings.structure);
+        let can_morph = morph_from_previous
+            && !self.settings.performance_mode
+            && !self.positions.is_empty()
+            && !target.is_empty();
+        if can_morph {
+            // Map each conversation in the reloaded graph back to its previous 3D position so
+            // switching Base Layout Engines (ForceAtlas2 / LinLogWeb / Embedding PCA) morphs smoothly!
+            let prev_center = self.bounds.center;
+            let mut matched = 0usize;
+            let from: Vec<[f32; 3]> = graph
+                .nodes
+                .iter()
+                .map(|node| {
+                    if let Some(old_idx) = self.graph.index_of(&node.id)
+                        && let Some(&pos) = self.positions.get(old_idx)
+                    {
+                        matched += 1;
+                        pos
+                    } else {
+                        prev_center
+                    }
+                })
+                .collect();
+            if matched * 2 >= target.len() {
+                graph.apply_positions(&from);
+                self.positions = from.clone();
+                self.bounds = Bounds::of(&target);
+                self.morph = StructureMorph::begin(self.settings.structure, from, target, &graph);
+                self.graph = graph;
+                self.explorer.reset_after_reload(&self.graph, &self.conn);
+                return;
+            }
+        }
         graph.apply_positions(&target);
         self.positions = target.clone();
         self.bounds = Bounds::of(&self.positions);
@@ -221,13 +301,7 @@ impl Shared {
             self.positions = target.clone();
             self.morph = StructureMorph::settled(structure, target);
         } else {
-            self.morph = StructureMorph {
-                active: structure,
-                from: self.positions.clone(),
-                target,
-                progress: 0.0,
-                last_frame: Some(Instant::now()),
-            };
+            self.morph = StructureMorph::begin(structure, self.positions.clone(), target, &self.graph);
         }
     }
 
@@ -243,12 +317,36 @@ impl Shared {
             return true;
         }
         let dt = self.morph.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
-        self.morph.progress = (self.morph.progress + dt / 0.55).min(1.0);
+        self.morph.progress = (self.morph.progress + dt / MORPH_DURATION_SECS).min(1.0);
         let p = self.morph.progress;
-        let eased = 1.0 - (1.0 - p).powi(3);
+        let span = (1.0 - MORPH_STAGGER).max(0.1);
+        let piv = self.morph.pivot;
         self.positions.resize(self.morph.target.len(), [0.0; 3]);
-        for ((dst, &a), &b) in self.positions.iter_mut().zip(&self.morph.from).zip(&self.morph.target) {
-            *dst = [a[0] + (b[0] - a[0]) * eased, a[1] + (b[1] - a[1]) * eased, a[2] + (b[2] - a[2]) * eased];
+        for (i, ((dst, &a), &b)) in self.positions.iter_mut().zip(&self.morph.from).zip(&self.morph.target).enumerate() {
+            let delay = self.morph.stagger.get(i).copied().unwrap_or(0.0);
+            let t = ((p - delay) / span).clamp(0.0, 1.0);
+            // Quintic smootherstep: zero velocity & acceleration at departure and arrival.
+            let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+            let lx = a[0] + (b[0] - a[0]) * s;
+            let ly = a[1] + (b[1] - a[1]) * s;
+            let lz = a[2] + (b[2] - a[2]) * s;
+            // Curved 3D orbital swirl + subtle outward breath mid-flight (`sin(PI * s)` = 0 at ends).
+            let arc = (s * std::f32::consts::PI).sin();
+            if arc > 1e-4 {
+                let rx = lx - piv[0];
+                let ry = ly - piv[1];
+                let rz = lz - piv[2];
+                let angle = arc * MORPH_SWIRL_RAD;
+                let (sa, ca) = angle.sin_cos();
+                let breath = 1.0 + 0.085 * arc;
+                *dst = [
+                    piv[0] + (rx * ca - rz * sa) * breath,
+                    piv[1] + ry * breath,
+                    piv[2] + (rx * sa + rz * ca) * breath,
+                ];
+            } else {
+                *dst = [lx, ly, lz];
+            }
         }
         self.graph.apply_positions(&self.positions);
         self.morph.last_frame = (self.morph.progress < 1.0).then_some(now);
@@ -825,7 +923,7 @@ impl App {
             self.shared.sync_state.set_busy(false);
             match result {
                 Ok(Some(graph)) => {
-                    self.shared.reload_graph(graph);
+                    self.shared.reload_graph(graph, refit_camera);
                     if let Some(view) = self.view.as_mut() {
                         view.scene_cache = None;
                         view.scene = None;
@@ -833,7 +931,18 @@ impl App {
                         view.base_edges_dirty = true;
                         if refit_camera {
                             for i in 0..view.panes.len() {
-                                view.refit(i, &self.shared);
+                                if self.shared.morph.is_moving() {
+                                    // Smoothly ease camera fit alongside the layout morph instead of snapping.
+                                    let fit = view.fit_camera(i, &self.shared);
+                                    let pane = &mut view.panes[i];
+                                    pane.fit_distance = fit.distance;
+                                    pane.motion.distance_goal = fit.distance;
+                                    pane.motion.target_goal = Some(fit.target);
+                                    pane.motion.shift_goal = Some(fit.shift_px);
+                                    pane.motion.zoom_anchor = pane.middle();
+                                } else {
+                                    view.refit(i, &self.shared);
+                                }
                             }
                         }
                         view.window.request_redraw();
@@ -1233,7 +1342,9 @@ impl ApplicationHandler for App {
                         theme::apply_performance_mode(&view.egui_ctx, shared.settings.performance_mode);
                         if shared.settings.performance_mode {
                             view.stop_all_animations();
-                            if shared.step_morph(true, Instant::now()) {
+                            if shared.step_morph(true, Instant::now())
+                                || view.scene_cache.as_mut().is_some_and(|c| c.step_color_blend(true, Instant::now()))
+                            {
                                 view.scene_dirty = true;
                                 view.base_edges_dirty = true;
                             }
@@ -1697,6 +1808,7 @@ impl View {
         let search_mask = shared.explorer.search_mask();
         let active_cluster = shared.explorer.active_cluster;
         let time_window = shared.explorer.time_window(&shared.graph);
+        let replay = shared.explorer.replay_state(&shared.graph);
         let selected = shared.explorer.selected;
         let has_filter = search_mask.is_some() || active_cluster.is_some() || time_window.is_some();
         let is_dimmed = |i: usize| -> bool {
@@ -1713,6 +1825,11 @@ impl View {
         };
         let mut best: Option<(bool, f32, usize)> = None;
         for (i, &position) in shared.positions.iter().enumerate() {
+            if let Some((cutoff, _)) = replay
+                && shared.graph.nodes[i].create_time > cutoff
+            {
+                continue;
+            }
             let Some(at) = proj.project(position) else { continue };
             let dx = at.screen[0] - local[0];
             if dx.abs() > max_reach {
@@ -1853,6 +1970,12 @@ impl View {
             self.base_edges_dirty = true;
             self.window.request_redraw();
         }
+        let color_blending = self.scene_cache.as_mut().is_some_and(|c| c.step_color_blend(perf_mode, now));
+        if color_blending {
+            self.scene_dirty = true;
+            self.base_edges_dirty = true;
+            self.window.request_redraw();
+        }
 
         let desired_focus = if interactive {
             shared.explorer.selected.or(self.hovered.map(|h| h.1))
@@ -1908,7 +2031,7 @@ impl View {
             self.sync_scene(shared, interactive);
         }
 
-        if ambient_animating && !camera_moving && !theme_blending && !focus_moving && !morph_moving {
+        if ambient_animating && !camera_moving && !theme_blending && !focus_moving && !morph_moving && !color_blending {
             if self.mode == Mode::Window {
                 // Interactive window runs at native display refresh (AutoVsync) so rotating
                 // labels and twinkling starlight glide smoothly without 30fps stepping.
@@ -2020,6 +2143,9 @@ impl View {
         self.scene_dirty = false;
         self.base_edges_dirty = false;
         let cache = SceneCache::update(&mut self.scene_cache, &shared.graph, &shared.morph.target, &shared.settings);
+        if cache.is_color_blending() {
+            self.window.request_redraw();
+        }
         let highlight = if interactive {
             let explorer = &shared.explorer;
             Highlight {
@@ -2027,12 +2153,15 @@ impl View {
                 search: explorer.search_mask(),
                 cluster: explorer.active_cluster,
                 time_window: explorer.time_window(&shared.graph),
+                replay: explorer.replay_state(&shared.graph),
             }
         } else {
-            Highlight { focus: None, search: None, cluster: None, time_window: None }
+            Highlight { focus: None, search: None, cluster: None, time_window: None, replay: None }
         };
+        let center = shared.bounds.center;
         if rebuild_base {
-            let (base_edges, visible_edges) = renderer::build_base_edges(&shared.graph, cache, &shared.settings, &highlight);
+            let (base_edges, visible_edges) =
+                renderer::build_base_edges(&shared.graph, cache, &shared.settings, &highlight, center);
             self.graph_renderer.set_base_edges(&self.gpu.device, &self.gpu.queue, &base_edges);
             self.base_edge_count = visible_edges;
         }
@@ -2042,6 +2171,7 @@ impl View {
             &shared.settings,
             &highlight,
             self.base_edge_count,
+            center,
         );
         self.graph_renderer.set_interactive(
             &self.gpu.device,
@@ -2101,7 +2231,9 @@ impl View {
         let prev_selected = shared.explorer.selected;
         let Shared { conn, graph, explorer, settings, wallpaper_shortcut, .. } = shared;
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
-            let time_window = explorer.time_window(graph);
+            let time_window = explorer
+                .time_window(graph)
+                .or_else(|| explorer.replay_state(graph).map(|(cutoff, _)| (graph.time_span.0, cutoff)));
             for (i, pane) in self.panes.iter().enumerate() {
                 Overlay {
                     graph,
@@ -2158,7 +2290,9 @@ impl View {
             theme::apply_performance_mode(&self.egui_ctx, shared.settings.performance_mode);
             if shared.settings.performance_mode {
                 self.stop_all_animations();
-                if shared.step_morph(true, Instant::now()) {
+                if shared.step_morph(true, Instant::now())
+                    || self.scene_cache.as_mut().is_some_and(|c| c.step_color_blend(true, Instant::now()))
+                {
                     self.scene_dirty = true;
                     self.base_edges_dirty = true;
                 }

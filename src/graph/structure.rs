@@ -250,10 +250,11 @@ fn generate_galaxy(graph: &Graph, bounds: Bounds) -> Vec<[f32; 3]> {
         let r = (0.08 + 0.94 * rad_norm.powf(0.80) * (1.0 - 0.42 * deg_i)).clamp(0.04, 1.15);
         let arm_idx = cid % num_arms;
         let arm_base = arm_idx as f32 * (TAU / num_arms as f32);
-        // Logarithmic-style winding angle + organic angular spread around the arm spine.
+        // Trailing logarithmic-style winding (`-r`) so outer arms sweep naturally behind
+        // clockwise orbital drift (`+yaw`) instead of leading forward.
         let local_angle = dz.atan2(dx) * 0.28;
         let scatter = (hash_unit(i, 37) - 0.5) * (0.38 + 0.26 * r);
-        let theta = arm_base + r * 3.15 + local_angle + scatter;
+        let theta = arm_base - r * 3.15 + local_angle + scatter;
 
         // Disk thickness: bulging luminous core tapering to a razor-crisp outer spiral disk.
         let bulge = 0.24 * (-r * 2.6).exp() + 0.045;

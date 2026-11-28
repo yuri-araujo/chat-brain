@@ -241,15 +241,27 @@ impl Explorer {
             return None;
         }
         match self.time_preset {
-            TimePreset::All => None,
+            TimePreset::All | TimePreset::Replay => None,
             TimePreset::Days30 => Some((max_t - 30.0 * 86_400.0, max_t)),
             TimePreset::Days90 => Some((max_t - 90.0 * 86_400.0, max_t)),
             TimePreset::Year1 => Some((max_t - 365.0 * 86_400.0, max_t)),
-            TimePreset::Replay => {
-                let cutoff = min_t + (max_t - min_t) * f64::from(self.timeline_progress.clamp(0.0, 1.0));
-                Some((min_t, cutoff))
-            }
         }
+    }
+
+    /// Returns `(cutoff_unix, feather_secs)` while Timeline Replay is active so the renderer
+    /// can smoothly bud emerging nodes and extend connecting filaments into the 3D shape.
+    pub fn replay_state(&self, graph: &Graph) -> Option<(f64, f64)> {
+        if self.time_preset != TimePreset::Replay {
+            return None;
+        }
+        let (min_t, max_t) = graph.time_span;
+        if max_t <= min_t {
+            return None;
+        }
+        let span = max_t - min_t;
+        let feather = (span * 0.055).max(1.0);
+        let cutoff = min_t + (span + feather) * f64::from(self.timeline_progress.clamp(0.0, 1.0));
+        Some((cutoff, feather))
     }
 
     pub fn step_timeline(&mut self, dt: f32) -> bool {
@@ -257,7 +269,7 @@ impl Explorer {
             return false;
         }
         self.time_preset = TimePreset::Replay;
-        self.timeline_progress += dt * 0.085;
+        self.timeline_progress += dt * 0.072;
         if self.timeline_progress >= 1.0 {
             self.timeline_progress = 1.0;
             self.timeline_playing = false;
@@ -1494,7 +1506,7 @@ impl Explorer {
                         self.timeline_playing = false;
                     } else {
                         if self.time_preset != TimePreset::Replay || self.timeline_progress >= 0.99 {
-                            self.timeline_progress = 0.02;
+                            self.timeline_progress = 0.0;
                         }
                         self.time_preset = TimePreset::Replay;
                         self.timeline_playing = true;
@@ -1502,7 +1514,7 @@ impl Explorer {
                         response.base_edges_changed = true;
                     }
                 }
-                let slider = studio_slider(ui, "timeline-replay", &mut progress, 0.01..=1.0, false, false, true, palette);
+                let slider = studio_slider(ui, "timeline-replay", &mut progress, 0.0..=1.0, false, false, true, palette);
                 if slider.changed() {
                     self.timeline_progress = progress;
                     self.time_preset = if progress >= 0.999 { TimePreset::All } else { TimePreset::Replay };

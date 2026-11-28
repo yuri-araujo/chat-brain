@@ -202,6 +202,9 @@ pub struct Graph {
     id_index: HashMap<String, usize>,
     /// Adjacency list per node, sorted by similarity descending.
     adjacency: Vec<Vec<(usize, f32)>>,
+    /// Strongest semantically related earlier conversation per node, used by Timeline Replay
+    /// so newly emerging memories physically branch out from the older thoughts that preceded them.
+    pub replay_parent: Vec<Option<usize>>,
     /// Candidate-edge similarities, ascending; maps the UI's percentile to a threshold.
     sorted_similarities: Vec<f32>,
     /// Earliest and latest `create_time` across all nodes.
@@ -250,6 +253,17 @@ impl Graph {
             list.sort_unstable_by(|x, y| y.1.total_cmp(&x.1));
         }
 
+        // For each node, pick its strongest earlier semantic neighbor as its Replay growth parent.
+        let replay_parent: Vec<Option<usize>> = (0..nodes.len())
+            .map(|i| {
+                let t_i = nodes[i].create_time;
+                adjacency[i]
+                    .iter()
+                    .find(|&&(other, _)| nodes[other].create_time < t_i)
+                    .map(|&(other, _)| other)
+            })
+            .collect();
+
         let (clusters, node_cluster) = cluster::detect(&nodes, &edges, &sorted_similarities);
 
         let time_span = if nodes.is_empty() {
@@ -272,6 +286,7 @@ impl Graph {
             node_cluster,
             id_index,
             adjacency,
+            replay_parent,
             sorted_similarities,
             time_span,
             local_utc_offset_secs: local_offset,

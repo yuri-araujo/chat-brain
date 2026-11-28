@@ -4,6 +4,7 @@
 pub mod gpu;
 
 use std::f32::consts::{PI, TAU};
+use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
 
@@ -335,10 +336,14 @@ pub struct Highlight<'a> {
     pub cluster: Option<usize>,
     /// Inclusive `[min, max]` unix timestamp filter; nodes outside dim and hide edges.
     pub time_window: Option<(f64, f64)>,
+    /// Organic chronological growth replay `(cutoff_unix, feather_secs)`: nodes bud smoothly into
+    /// their 3D positions and filaments physically extend outward from older thoughts.
+    pub replay: Option<(f64, f64)>,
 }
 
 /// Layered cache for non-hover scene attributes:
-/// - Colors only rebuild when `color_mode` or `theme` changes.
+/// - Colors only rebuild when `color_mode`, `color_palette`, `theme`, `accent`, or `structure`
+///   changes, and smoothly cross-fade on interactive updates instead of snapping in 1 frame.
 /// - Edge cutoff / node degrees / hubs only rebuild when `link_share` changes (using the
 ///   pre-sorted descending edge prefix in O(visible_edges) instead of scanning all edges).
 /// - Scaled radii only multiply by `node_scale` without touching edges or colors.
@@ -349,7 +354,13 @@ pub struct SceneCache {
     pub threshold: f32,
     /// Leading slice length in `Graph::edges` (sorted descending) with `similarity >= threshold`.
     pub visible_count: usize,
+    /// Live displayed sRGB colors (smoothly interpolated from `from_colors` → `target_colors`).
     pub colors: Vec<[u8; 3]>,
+    from_colors: Vec<[u8; 3]>,
+    target_colors: Vec<[u8; 3]>,
+    color_blend: f32,
+    color_duration: f32,
+    last_color_step: Option<Instant>,
     pub cluster_colors: Vec<[u8; 3]>,
     base_radii: Vec<f32>,
     pub radii: Vec<f32>,
@@ -379,7 +390,12 @@ impl SceneCache {
                     node_scale_bits: scale_bits,
                     threshold,
                     visible_count,
+                    from_colors: colors.clone(),
+                    target_colors: colors.clone(),
                     colors,
+                    color_blend: 1.0,
+                    color_duration: 0.42,
+                    last_color_step: None,
                     cluster_colors,
                     base_radii,
                     radii,
@@ -388,10 +404,24 @@ impl SceneCache {
             }
             Some(c) => {
                 if c.color_key != color_key {
-                    let (colors, cluster_colors) = compute_colors(graph, color_positions, settings);
-                    c.colors = colors;
+                    let structure_changed = c.color_key.4 != color_key.4;
+                    let (new_colors, cluster_colors) = compute_colors(graph, color_positions, settings);
                     c.cluster_colors = cluster_colors;
                     c.color_key = color_key;
+                    if settings.performance_mode || c.colors.len() != new_colors.len() {
+                        c.from_colors = new_colors.clone();
+                        c.target_colors = new_colors.clone();
+                        c.colors = new_colors;
+                        c.color_blend = 1.0;
+                        c.last_color_step = None;
+                    } else {
+                        c.from_colors.clone_from(&c.colors);
+                        c.target_colors = new_colors;
+                        c.color_blend = 0.0;
+                        // Sync color transition nicely with the 1.25s structure morph when reshaping.
+                        c.color_duration = if structure_changed { 0.85 } else { 0.42 };
+                        c.last_color_step = Some(Instant::now());
+                    }
                 }
                 let mut scale_dirty = c.node_scale_bits != scale_bits;
                 if c.link_share_bits != link_bits {
@@ -414,6 +444,32 @@ impl SceneCache {
             }
         }
         cache.as_ref().unwrap()
+    }
+
+    /// Advances smooth per-node color cross-fading; returns `true` when colors changed this frame.
+    pub fn step_color_blend(&mut self, perf_mode: bool, now: Instant) -> bool {
+        if self.color_blend >= 1.0 {
+            return false;
+        }
+        if perf_mode || self.from_colors.len() != self.target_colors.len() {
+            self.color_blend = 1.0;
+            self.last_color_step = None;
+            self.colors.clone_from(&self.target_colors);
+            return true;
+        }
+        let dt = self.last_color_step.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
+        self.color_blend = (self.color_blend + dt / self.color_duration.max(0.05)).min(1.0);
+        let p = self.color_blend;
+        let eased = 1.0 - (1.0 - p).powi(3);
+        for ((dst, &a), &b) in self.colors.iter_mut().zip(&self.from_colors).zip(&self.target_colors) {
+            *dst = blend_rgb(a, b, eased);
+        }
+        self.last_color_step = (self.color_blend < 1.0).then_some(now);
+        true
+    }
+
+    pub fn is_color_blending(&self) -> bool {
+        self.color_blend < 1.0
     }
 }
 
@@ -474,6 +530,42 @@ pub struct Scene {
     pub visible_edges: usize,
 }
 
+/// Computes a node's smooth chronological birth progress (`0.0..=1.0`) and its animated 3D position
+/// during Timeline Replay. Newly born memories glide out from their strongest earlier semantic
+/// neighbor (or bloom gently outward from the structure center when seeding a new topic).
+#[inline]
+fn replay_node_motion(graph: &Graph, center: [f32; 3], i: usize, cutoff: f64, feather: f64) -> (f32, [f32; 3]) {
+    let age = cutoff - graph.nodes[i].create_time;
+    if age <= 0.0 {
+        return (0.0, graph.nodes[i].position);
+    }
+    let pos = graph.nodes[i].position;
+    if age >= feather {
+        return (1.0, pos);
+    }
+    let raw = (age / feather.max(1e-6)).clamp(0.0, 1.0) as f32;
+    // Quintic smootherstep for silky acceleration out of the parent and soft settle into the shape.
+    let eased = raw * raw * raw * (raw * (raw * 6.0 - 15.0) + 10.0);
+    let origin = if let Some(parent) = graph.replay_parent.get(i).copied().flatten() {
+        let pp = graph.nodes[parent].position;
+        // Start slightly along the vector from the older semantic parent so memories visibly bud outward.
+        [pp[0] + (pos[0] - pp[0]) * 0.28, pp[1] + (pos[1] - pp[1]) * 0.28, pp[2] + (pos[2] - pp[2]) * 0.28]
+    } else {
+        // Seed node with no older neighbor blooms gently outward from inside the brain core.
+        [
+            center[0] + (pos[0] - center[0]) * 0.62,
+            center[1] + (pos[1] - center[1]) * 0.62,
+            center[2] + (pos[2] - center[2]) * 0.62,
+        ]
+    };
+    let cur = [
+        origin[0] + (pos[0] - origin[0]) * eased,
+        origin[1] + (pos[1] - origin[1]) * eased,
+        origin[2] + (pos[2] - origin[2]) * eased,
+    ];
+    (raw, cur)
+}
+
 /// Builds the static/filtered base edge buffer (uploaded ONLY when links, brightness, theme,
 /// color mode, or static filters change — NEVER touched on hover/unhover/selection!).
 pub fn build_base_edges(
@@ -481,6 +573,7 @@ pub fn build_base_edges(
     cache: &SceneCache,
     settings: &Settings,
     highlight: &Highlight,
+    center: [f32; 3],
 ) -> (Vec<EdgeInstance>, usize) {
     let n = graph.nodes.len();
     let palette = Palette::resolved(settings.theme, settings.accent);
@@ -505,6 +598,10 @@ pub fn build_base_edges(
         Vec::new()
     };
 
+    let replay_nodes: Option<Vec<(f32, [f32; 3])>> = highlight.replay.map(|(cutoff, feather)| {
+        (0..n).map(|i| replay_node_motion(graph, center, i, cutoff, feather)).collect()
+    });
+
     let brightness = settings.link_brightness;
     let range = (graph.max_similarity() - cache.threshold).max(1e-6);
     let visible_slice = &graph.edges[..cache.visible_count];
@@ -525,6 +622,31 @@ pub fn build_base_edges(
         if highlight.time_window.is_some() && (!time_active(a) || !time_active(b)) {
             continue;
         }
+
+        let (pos_a, pos_b, birth_fade) = if let Some(ref rn) = replay_nodes {
+            let (ba, pa) = rn[a];
+            let (bb, pb) = rn[b];
+            if ba <= 0.001 || bb <= 0.001 {
+                continue;
+            }
+            let min_b = ba.min(bb);
+            if min_b >= 0.999 {
+                (pa, pb, 1.0f32)
+            } else {
+                // Grow the filament physically outward from the older memory toward the newly emerging one.
+                let grow = 1.0 - (1.0 - min_b).powi(3);
+                if graph.nodes[a].create_time <= graph.nodes[b].create_time {
+                    let tip = [pa[0] + (pb[0] - pa[0]) * grow, pa[1] + (pb[1] - pa[1]) * grow, pa[2] + (pb[2] - pa[2]) * grow];
+                    (pa, tip, grow)
+                } else {
+                    let tip = [pb[0] + (pa[0] - pb[0]) * grow, pb[1] + (pa[1] - pb[1]) * grow, pb[2] + (pa[2] - pb[2]) * grow];
+                    (tip, pb, grow)
+                }
+            }
+        } else {
+            (graph.nodes[a].position, graph.nodes[b].position, 1.0)
+        };
+
         drawn_edges += 1;
         let strength = ((e.similarity - cache.threshold) / range).clamp(0.0, 1.0);
         let seed = edge_pulse_seed(e.a, e.b);
@@ -542,12 +664,12 @@ pub fn build_base_edges(
             (soft_knee(base_a * brightness), seed)
         };
 
-        let alpha = (alpha_f.clamp(0.0, 1.0) * 255.0) as u8;
+        let alpha = ((alpha_f * birth_fade).clamp(0.0, 1.0) * 255.0) as u8;
         let ca = cache.colors[a];
         let cb = cache.colors[b];
         edges.push(EdgeInstance {
-            a: graph.nodes[a].position,
-            b: graph.nodes[b].position,
+            a: pos_a,
+            b: pos_b,
             color_a: [ca[0], ca[1], ca[2], alpha],
             color_b: [cb[0], cb[1], cb[2], alpha],
             width: 0.75 + 0.55 * strength,
@@ -565,6 +687,7 @@ pub fn build_interactive_scene(
     settings: &Settings,
     highlight: &Highlight,
     visible_edges: usize,
+    center: [f32; 3],
 ) -> Scene {
     let n = graph.nodes.len();
     let palette = Palette::resolved(settings.theme, settings.accent);
@@ -574,14 +697,30 @@ pub fn build_interactive_scene(
         .map(|base| highlight_rgb(base, palette.is_light))
         .unwrap_or(palette.teal_rgb);
 
+    let replay_nodes: Option<Vec<(f32, [f32; 3])>> = highlight.replay.map(|(cutoff, feather)| {
+        (0..n).map(|i| replay_node_motion(graph, center, i, cutoff, feather)).collect()
+    });
+    let node_pos = |i: usize| -> [f32; 3] {
+        replay_nodes.as_ref().map_or(graph.nodes[i].position, |rn| rn[i].1)
+    };
+    let replay_birth = |i: usize| -> f32 {
+        replay_nodes.as_ref().map_or(1.0, |rn| rn[i].0)
+    };
+
     let time_active = |i: usize| -> bool {
+        if let Some(ref rn) = replay_nodes {
+            return rn[i].0 > 0.001;
+        }
         highlight.time_window.is_none_or(|(lo, hi)| {
             let t = graph.nodes[i].create_time;
             t >= lo && t <= hi
         })
     };
 
-    let has_static_filter = highlight.search.is_some() || highlight.cluster.is_some() || highlight.time_window.is_some();
+    let has_static_filter = highlight.search.is_some()
+        || highlight.cluster.is_some()
+        || highlight.time_window.is_some()
+        || highlight.replay.is_some();
     let has_focus = highlight.focus.is_some();
 
     // `static_lit[i]` tracks whether node `i` passes active Search / Topic / Time filters.
@@ -618,8 +757,8 @@ pub fn build_interactive_scene(
             let other_tint = blend_rgb(focus_rgb, other_hi, 0.55);
             let seed = edge_pulse_seed(focus.min(other) as u32, focus.max(other) as u32);
             focus_edges.push(EdgeInstance {
-                a: graph.nodes[focus].position,
-                b: graph.nodes[other].position,
+                a: node_pos(focus),
+                b: node_pos(other),
                 color_a: [focus_rgb[0], focus_rgb[1], focus_rgb[2], alpha],
                 color_b: [other_tint[0], other_tint[1], other_tint[2], alpha],
                 width: 1.35 + 0.80 * strength,
@@ -631,7 +770,7 @@ pub fn build_interactive_scene(
     let is_lit = |i: usize| -> bool {
         if has_focus {
             if Some(i) == highlight.focus || neighbor_of_focus[i] {
-                return true;
+                return time_active(i);
             }
             if highlight.search.is_some_and(|m| m.get(i).copied().unwrap_or(false)) && time_active(i) {
                 return true;
@@ -646,8 +785,22 @@ pub fn build_interactive_scene(
     };
 
     let instance = |i: usize, alpha: u8, emphasis: f32| {
-        let [r, g, b] = cache.colors[i];
-        NodeInstance { position: graph.nodes[i].position, radius: cache.radii[i], color: [r, g, b, alpha], emphasis }
+        let birth = replay_birth(i);
+        let base_rgb = cache.colors[i];
+        if birth < 0.999 && replay_nodes.is_some() {
+            // Smooth luminous emergence: scales from 0.25 -> subtle 1.32x spark overshoot -> 1.0x.
+            let ease = 1.0 - (1.0 - birth).powi(3);
+            let spark = (birth * PI).sin();
+            let rad_mul = 0.25 + 0.75 * ease + 0.34 * spark;
+            let hi = highlight_rgb(base_rgb, palette.is_light);
+            let [r, g, b] = blend_rgb(base_rgb, hi, (spark * 0.75).clamp(0.0, 1.0));
+            let a = (f32::from(alpha) * ease).round().clamp(0.0, 255.0) as u8;
+            let emp = if emphasis < 0.0 { emphasis } else { emphasis.max(0.32 * spark) };
+            NodeInstance { position: node_pos(i), radius: cache.radii[i] * rad_mul, color: [r, g, b, a], emphasis: emp }
+        } else {
+            let [r, g, b] = base_rgb;
+            NodeInstance { position: node_pos(i), radius: cache.radii[i], color: [r, g, b, alpha], emphasis }
+        }
     };
 
     let mut nodes = Vec::with_capacity(n);
@@ -663,10 +816,12 @@ pub fn build_interactive_scene(
             nodes.push(instance(i, 255, emp));
         }
     }
-    if let Some(focus) = highlight.focus {
+    if let Some(focus) = highlight.focus
+        && time_active(focus)
+    {
         let [r, g, b] = focus_rgb;
         nodes.push(NodeInstance {
-            position: graph.nodes[focus].position,
+            position: node_pos(focus),
             radius: cache.radii[focus] * 1.45,
             color: [r, g, b, 255],
             emphasis: 1.0,
@@ -676,6 +831,10 @@ pub fn build_interactive_scene(
     let dim_alpha = if palette.is_light { 58 } else { 38 };
     for (i, &is_static_lit) in static_lit.iter().enumerate() {
         if !is_lit(i) {
+            // During Replay, hide unborn future nodes completely so the brain grows cleanly from empty space.
+            if replay_nodes.is_some() && replay_birth(i) <= 0.001 {
+                continue;
+            }
             // Focus-only dimmed nodes (`is_static_lit == true`) get `-1.0` so the shader smoothly
             // fades them in/out with `dim_blend`; static-filter-dimmed nodes keep `0.0` (always dim).
             let emp = if has_focus && is_static_lit { -1.0 } else { 0.0 };
@@ -1160,19 +1319,31 @@ mod tests {
 
         // Static time filter with NO hover focus: filtered-out nodes MUST have emphasis == 0.0 (never -1.0!)
         // so `dim_blend = 0.0` never pops them back to 100% opaque.
-        let static_hl = Highlight { focus: None, search: None, cluster: None, time_window: Some((1000.0, 1250.0)) };
-        let (base_edges, visible) = build_base_edges(&graph, cache_ref, &settings, &static_hl);
+        let center = Bounds::of(&positions).center;
+        let static_hl =
+            Highlight { focus: None, search: None, cluster: None, time_window: Some((1000.0, 1250.0)), replay: None };
+        let (base_edges, visible) = build_base_edges(&graph, cache_ref, &settings, &static_hl, center);
         assert_eq!(visible, 2); // only c0-c1 and c1-c2 are inside 1000..=1250
         assert_eq!(base_edges.len(), 2);
-        let static_scene = build_interactive_scene(&graph, cache_ref, &settings, &static_hl, visible);
+        let static_scene = build_interactive_scene(&graph, cache_ref, &settings, &static_hl, visible, center);
         assert_eq!(static_scene.solid, 3);
         assert!(static_scene.focus_edges.is_empty());
         assert!(static_scene.nodes[3..].iter().all(|n| n.emphasis == 0.0));
 
+        // Replay growth mode: mid-replay shows emerging nodes smoothly interpolating toward final positions
+        // while hiding unborn future nodes.
+        let replay_hl = Highlight { focus: None, search: None, cluster: None, time_window: None, replay: Some((1150.0, 100.0)) };
+        let (replay_edges, replay_vis) = build_base_edges(&graph, cache_ref, &settings, &replay_hl, center);
+        let replay_scene = build_interactive_scene(&graph, cache_ref, &settings, &replay_hl, replay_vis, center);
+        assert_eq!(replay_scene.solid, 2); // c0 (1000) and c1 (1100) have emerged; c2..c5 are unborn
+        assert_eq!(replay_scene.nodes.len(), 2);
+        assert_eq!(replay_edges.len(), 1);
+        assert!(replay_edges[0].b[0] < graph.nodes[1].position[0], "emerging edge stretches toward newly born node");
+
         // Focus hover with NO static filter: non-neighbor dimmed nodes get emphasis == -1.0
         // (smoothly animated by `dim_blend`) and `focus_edges` holds only edges touching focus.
-        let focus_hl = Highlight { focus: Some(0), search: None, cluster: None, time_window: None };
-        let focus_scene = build_interactive_scene(&graph, cache_ref, &settings, &focus_hl, graph.edges.len());
+        let focus_hl = Highlight { focus: Some(0), search: None, cluster: None, time_window: None, replay: None };
+        let focus_scene = build_interactive_scene(&graph, cache_ref, &settings, &focus_hl, graph.edges.len(), center);
         assert_eq!(focus_scene.focus_edges.len(), 2); // c0-c1 and c0-c3
         assert!(focus_scene.focus_edges.iter().all(|e| e.pulse_seed >= 10.0));
         let solid = focus_scene.solid as usize;
