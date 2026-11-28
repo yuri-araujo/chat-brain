@@ -86,6 +86,8 @@ pub struct Explorer {
     sec_graph_open: bool,
     /// Expanded/collapsed state of the bottom-right Insights HUD card.
     stats_open: bool,
+    /// Expanded/collapsed state of the top-right System Monitor HUD card.
+    telemetry_open: bool,
     /// When true, the Insights widget slides horizontally to its per-widget settings page.
     stats_settings: bool,
     /// Temporary "Copied" confirmation badge keyed by button id.
@@ -121,6 +123,8 @@ pub struct Input<'a> {
     pub import_status: Option<&'a str>,
     /// Live status of the local browser sync listener.
     pub sync_status: crate::sync::SyncStatus,
+    /// Live system & per-process CPU, GPU, RAM, and storage metrics.
+    pub telemetry: crate::telemetry::TelemetrySnapshot,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -202,6 +206,7 @@ impl Explorer {
             sec_sync_open: true,
             sec_graph_open: true,
             stats_open: true,
+            telemetry_open: true,
             stats_settings: false,
             copied_tag: None,
             help_open: false,
@@ -597,6 +602,9 @@ impl Explorer {
             self.top_studio_bar(&ctx, &mut input, &mut response);
         }
 
+        // Top-right semi-transparent System Monitor card (auto-hides while conversation card is open).
+        self.telemetry_panel(&ctx, &input);
+
         // Bottom-right semi-transparent Insights HUD card (auto-hides while conversation card is open).
         self.insights_panel(&ctx, &mut input, bottom_pad, &mut picked);
 
@@ -682,6 +690,8 @@ impl Explorer {
         };
         let right_edge = if self.selected.is_some() {
             area.max.x - MARGIN - CARD_WIDTH - 28.0 - 12.0
+        } else if input.settings.show_telemetry && area.height() >= 340.0 && (!input.panel_open || area.width() >= 640.0) {
+            area.max.x - MARGIN - STATS_WIDTH - 24.0 - 12.0
         } else {
             area.max.x - MARGIN
         };
@@ -867,6 +877,248 @@ impl Explorer {
                 self.help_open = false;
             }
         }
+    }
+
+    /// Semi-transparent smoked-glass System Monitor card anchored in the top-right corner,
+    /// displaying total vs. Chat Brain CPU, GPU, RAM, and app drive storage footprint in GB.
+    fn telemetry_panel(&mut self, ctx: &egui::Context, input: &Input) {
+        let area = input.area;
+        let palette = input.palette;
+        let tel = &input.telemetry;
+
+        let wants_visible = input.settings.show_telemetry
+            && self.selected.is_none()
+            && area.height() >= 340.0
+            && (!input.panel_open || area.width() >= 640.0);
+        let vis_t = anim_bool(ctx, Id::new("telemetry-hud-vis"), wants_visible, 0.20);
+        if vis_t <= 0.01 {
+            return;
+        }
+
+        let card_id = Id::new("brain-telemetry-hud");
+        let open_t = anim_bool(ctx, card_id.with("open"), self.telemetry_open, 0.22);
+        let slide_y = -14.0 * (1.0 - vis_t);
+        let anchor = Pos2::new(area.max.x - MARGIN, area.min.y + MARGIN + slide_y);
+
+        egui::Area::new(card_id)
+            .order(egui::Order::Middle)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(anchor)
+            .interactable(wants_visible)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(vis_t);
+                palette.glass_card().show(ui, |ui| {
+                    ui.set_width(STATS_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+
+                    // Clickable header row: SYSTEM eyebrow + compact collapsed summary + rotating chevron.
+                    let hdr_w = ui.available_width();
+                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(Vec2::new(hdr_w, 20.0), Sense::click());
+                    let hdr_hov = hdr_resp.hovered();
+                    let hdr_tip = if self.telemetry_open { "Collapse system monitor" } else { "Expand system monitor" };
+                    if hdr_resp.on_hover_text(hdr_tip).clicked() {
+                        self.telemetry_open = !self.telemetry_open;
+                    }
+                    let hov_t = anim_bool(ctx, card_id.with("hdr-hov"), hdr_hov, 0.13);
+                    let p = ui.painter();
+                    if hov_t > 0.01 {
+                        p.rect_filled(
+                            hdr_rect.expand2(Vec2::new(4.0, 1.5)),
+                            6.0,
+                            lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t),
+                        );
+                    }
+                    let cy = hdr_rect.center().y;
+                    let title_g = p.layout_no_wrap("SYSTEM".to_owned(), FontId::monospace(9.8), palette.amber);
+                    p.galley(Pos2::new(hdr_rect.left(), cy - title_g.size().y * 0.5), title_g, palette.amber);
+
+                    let summary = if !tel.ready {
+                        "SAMPLING…".to_owned()
+                    } else if open_t < 0.5 {
+                        if tel.gpu_available {
+                            format!("CPU {:.0}% · GPU {:.0}%", tel.cpu_total_pct, tel.gpu_total_pct)
+                        } else {
+                            format!("CPU {:.0}%", tel.cpu_total_pct)
+                        }
+                    } else {
+                        "TOTAL · APP".to_owned()
+                    };
+                    let sum_g = p.layout_no_wrap(summary, FontId::monospace(9.2), palette.ink_faint);
+                    p.galley(
+                        Pos2::new(hdr_rect.right() - 20.0 - sum_g.size().x, cy - sum_g.size().y * 0.5),
+                        sum_g,
+                        palette.ink_faint,
+                    );
+
+                    // Rotating chevron (top-anchored: up when expanded, down when collapsed).
+                    let chev_c = Pos2::new(hdr_rect.right() - 7.0, cy);
+                    let angle = std::f32::consts::PI * open_t;
+                    let (sin_a, cos_a) = angle.sin_cos();
+                    let rot = |v: Vec2| {
+                        Pos2::new(chev_c.x + v.x * cos_a - v.y * sin_a, chev_c.y + v.x * sin_a + v.y * cos_a)
+                    };
+                    let chev_col = lerp_color(palette.ink_muted, palette.ink, hov_t.max(open_t * 0.35));
+                    let st = Stroke::new(1.4, chev_col);
+                    p.line_segment([rot(Vec2::new(-3.5, -1.6)), rot(Vec2::new(0.0, 2.0))], st);
+                    p.line_segment([rot(Vec2::new(0.0, 2.0)), rot(Vec2::new(3.5, -1.6))], st);
+
+                    if open_t <= 0.002 {
+                        return;
+                    }
+
+                    let div_col = lerp_color(Color32::TRANSPARENT, palette.line, open_t);
+                    let (div, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0 * open_t), Sense::hover());
+                    ui.painter().line_segment(
+                        [Pos2::new(div.left(), div.center().y), Pos2::new(div.right(), div.center().y)],
+                        Stroke::new(1.0, div_col),
+                    );
+                    ui.add_space(2.0 * open_t);
+
+                    let render_rows = |ui: &mut egui::Ui| {
+                        const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+                        const MIB: f64 = 1024.0 * 1024.0;
+
+                        // CPU
+                        let cpu_val = if tel.ready {
+                            format!("{:.0}% · {:.1}%", tel.cpu_total_pct, tel.cpu_app_pct)
+                        } else {
+                            "—".to_owned()
+                        };
+                        let cpu_tip = format!(
+                            "System CPU: {:.1}% ({} logical cores)\nChat Brain: {:.2}%",
+                            tel.cpu_total_pct, tel.cpu_cores, tel.cpu_app_pct
+                        );
+                        telemetry_bar_row(
+                            ui,
+                            "CPU",
+                            &cpu_val,
+                            (tel.cpu_total_pct / 100.0).clamp(0.0, 1.0),
+                            (tel.cpu_app_pct / 100.0).clamp(0.0, 1.0),
+                            palette.teal,
+                            palette,
+                        )
+                        .on_hover_text(cpu_tip);
+
+                        // GPU
+                        let gpu_val = if !tel.ready {
+                            "—".to_owned()
+                        } else if tel.gpu_available {
+                            format!("{:.0}% · {:.1}%", tel.gpu_total_pct, tel.gpu_app_pct)
+                        } else {
+                            "N/A".to_owned()
+                        };
+                        let gpu_hdr = if tel.gpu_name.is_empty() { "GPU" } else { tel.gpu_name.as_str() };
+                        let gpu_tip = if tel.gpu_available {
+                            format!(
+                                "{gpu_hdr}\nSystem GPU: {:.1}%\nChat Brain: {:.2}%",
+                                tel.gpu_total_pct, tel.gpu_app_pct
+                            )
+                        } else {
+                            format!("{gpu_hdr}\nGPU engine counters unavailable")
+                        };
+                        telemetry_bar_row(
+                            ui,
+                            "GPU",
+                            &gpu_val,
+                            if tel.gpu_available { (tel.gpu_total_pct / 100.0).clamp(0.0, 1.0) } else { 0.0 },
+                            if tel.gpu_available { (tel.gpu_app_pct / 100.0).clamp(0.0, 1.0) } else { 0.0 },
+                            palette.amber,
+                            palette,
+                        )
+                        .on_hover_text(gpu_tip);
+
+                        // RAM
+                        let ram_total_gb = tel.ram_total_bytes as f64 / GIB;
+                        let ram_used_gb = tel.ram_used_bytes as f64 / GIB;
+                        let ram_app_gb = tel.ram_app_bytes as f64 / GIB;
+                        let ram_app_mb = tel.ram_app_bytes as f64 / MIB;
+                        let ram_app_str = if ram_app_gb >= 1.0 {
+                            format!("{ram_app_gb:.2} GB")
+                        } else {
+                            format!("{ram_app_mb:.0} MB")
+                        };
+                        let ram_val = if tel.ready && tel.ram_total_bytes > 0 {
+                            format!("{ram_used_gb:.1}/{ram_total_gb:.0} GB · {ram_app_str}")
+                        } else {
+                            "—".to_owned()
+                        };
+                        let ram_sys_frac = if tel.ram_total_bytes > 0 {
+                            (tel.ram_used_bytes as f64 / tel.ram_total_bytes as f64).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let ram_app_frac = if tel.ram_total_bytes > 0 {
+                            (tel.ram_app_bytes as f64 / tel.ram_total_bytes as f64).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let ram_tip = format!(
+                            "System RAM: {ram_used_gb:.2} / {ram_total_gb:.1} GB ({:.0}%)\nChat Brain: {ram_app_mb:.1} MB ({ram_app_gb:.3} GB · {:.2}%)",
+                            ram_sys_frac * 100.0,
+                            ram_app_frac * 100.0
+                        );
+                        telemetry_bar_row(ui, "RAM", &ram_val, ram_sys_frac, ram_app_frac, palette.teal, palette)
+                            .on_hover_text(ram_tip);
+
+                        // App Storage on host drive (in GB)
+                        let app_gb = tel.app_storage_bytes as f64 / GIB;
+                        let drive_total_gb = tel.drive_total_bytes as f64 / GIB;
+                        let drive_free_gb = tel.drive_free_bytes as f64 / GIB;
+                        let drive_used_gb = (drive_total_gb - drive_free_gb).max(0.0);
+                        let drive_lbl = if tel.drive_label.is_empty() { "Disk" } else { tel.drive_label.as_str() };
+                        let disk_val = if tel.ready && tel.drive_total_bytes > 0 {
+                            format!("{app_gb:.2} GB / {drive_total_gb:.0} GB ({drive_lbl})")
+                        } else if tel.ready {
+                            format!("{app_gb:.2} GB")
+                        } else {
+                            "—".to_owned()
+                        };
+                        let drive_used_frac = if tel.drive_total_bytes > 0 {
+                            (drive_used_gb / drive_total_gb).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let app_disk_frac = if tel.drive_total_bytes > 0 {
+                            (tel.app_storage_bytes as f64 / tel.drive_total_bytes as f64).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let disk_tip = format!(
+                            "Drive {drive_lbl} {drive_used_gb:.1} / {drive_total_gb:.0} GB used ({drive_free_gb:.1} GB free)\n\
+                             Chat Brain: {app_gb:.3} GB ({:.3}% of drive)\n\
+                             • Database: {:.1} MB\n\
+                             • Model & assets: {:.1} MB\n\
+                             • Binary: {:.1} MB",
+                            app_disk_frac * 100.0,
+                            tel.db_bytes as f64 / MIB,
+                            tel.assets_bytes as f64 / MIB,
+                            tel.exe_bytes as f64 / MIB
+                        );
+                        telemetry_bar_row(ui, "Storage", &disk_val, drive_used_frac, app_disk_frac, palette.amber, palette)
+                            .on_hover_text(disk_tip);
+                    };
+
+                    let h_id = card_id.with("measured-h");
+                    if open_t >= 0.998 {
+                        let start_y = ui.cursor().top();
+                        render_rows(ui);
+                        let measured = (ui.cursor().top() - start_y).max(1.0);
+                        ctx.data_mut(|d| d.insert_temp(h_id, measured));
+                    } else {
+                        let full_h: f32 = ctx.data(|d| d.get_temp(h_id)).unwrap_or(118.0);
+                        let cur_h = (full_h * open_t).max(1.0);
+                        let (clip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cur_h), Sense::hover());
+                        let content_rect = Rect::from_min_size(
+                            Pos2::new(clip_rect.left(), clip_rect.top()),
+                            Vec2::new(clip_rect.width(), full_h + 12.0),
+                        );
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+                        child.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
+                        child.multiply_opacity(open_t);
+                        render_rows(&mut child);
+                    }
+                });
+            });
     }
 
     /// Semi-transparent smoked-glass Insights card anchored in the bottom-right corner.
@@ -2256,6 +2508,76 @@ fn aligned_list_row(
     resp
 }
 
+/// Dual-layer telemetry row: label + monospace readout over a slim progress bar showing total
+/// system utilization (muted fill) with this app's exact share highlighted in `accent`.
+fn telemetry_bar_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    readout: &str,
+    total_frac: f32,
+    app_frac: f32,
+    accent: Color32,
+    palette: Palette,
+) -> egui::Response {
+    let w = ui.available_width();
+    let h = 25.5;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let hov_t = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.12);
+    let p = ui.painter();
+
+    if hov_t > 0.01 {
+        p.rect_filled(
+            rect.expand2(Vec2::new(4.0, 0.5)),
+            5.5,
+            lerp_color(Color32::TRANSPARENT, palette.subtle, hov_t),
+        );
+    }
+
+    let text_y = rect.top() + 1.0;
+    let label_col = lerp_color(palette.ink_muted, palette.ink, hov_t * 0.85);
+    let label_g = p.layout_no_wrap(label.to_owned(), FontId::proportional(11.2), label_col);
+    p.galley(Pos2::new(rect.left(), text_y), label_g, label_col);
+
+    let val_col = lerp_color(palette.ink, accent, hov_t * 0.25);
+    let val_g = p.layout_no_wrap(readout.to_owned(), FontId::monospace(9.8), val_col);
+    p.galley(Pos2::new(rect.right() - val_g.size().x, text_y + 0.8), val_g, val_col);
+
+    // Slim 3.5px capsule rail at bottom of row.
+    let bar_h = 3.5;
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.bottom() - bar_h - 1.5),
+        Pos2::new(rect.right(), rect.bottom() - 1.5),
+    );
+    p.rect_filled(bar_rect, bar_h * 0.5, palette.extreme_bg);
+
+    let total_clamped = total_frac.clamp(0.0, 1.0);
+    if total_clamped > 0.002 {
+        let total_w = (bar_rect.width() * total_clamped).max(bar_h);
+        let sys_col = Color32::from_rgba_unmultiplied(
+            palette.ink_muted.r(),
+            palette.ink_muted.g(),
+            palette.ink_muted.b(),
+            if palette.is_light { 110 } else { 92 },
+        );
+        p.rect_filled(
+            Rect::from_min_size(bar_rect.min, Vec2::new(total_w, bar_h)),
+            bar_h * 0.5,
+            sys_col,
+        );
+    }
+    let app_clamped = app_frac.clamp(0.0, 1.0);
+    if app_clamped > 0.0001 {
+        let app_w = (bar_rect.width() * app_clamped).max(bar_h * 1.15);
+        p.rect_filled(
+            Rect::from_min_size(bar_rect.min, Vec2::new(app_w, bar_h)),
+            bar_h * 0.5,
+            accent,
+        );
+    }
+
+    resp
+}
+
 /// Compact, optically aligned key-value row for the semi-transparent bottom-right Insights HUD.
 fn insight_row(
     ui: &mut egui::Ui,
@@ -3283,6 +3605,8 @@ impl Explorer {
                     studio_toggle(ui, "Floating topic badges", &mut settings.cluster_labels, palette);
                     studio_toggle(ui, "Bottom-right insights panel", &mut settings.show_stats, palette)
                         .on_hover_text("Semi-transparent statistics card in the bottom-right corner");
+                    studio_toggle(ui, "Top-right system monitor", &mut settings.show_telemetry, palette)
+                        .on_hover_text("Live CPU, GPU, RAM, and app storage usage card in the top-right corner");
                     studio_toggle(ui, "Traveling filament sparks", &mut settings.pulses, palette);
                     studio_toggle(ui, "Connection highlight wave", &mut settings.hover_highlight_anim, palette)
                         .on_hover_text("Animate highlights traveling along edge trajectories on hover/unhover");

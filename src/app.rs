@@ -22,6 +22,7 @@ use crate::renderer::gpu::{DEPTH_FORMAT, Globals, Gpu, GraphRenderer};
 use crate::renderer::{self, Bounds, Camera, Highlight, Scene, SceneCache, ThemeColors, wrap_angle};
 use crate::settings::{BackdropStyle, BrainStructure, ColorMode, DEFAULT_PITCH, Settings};
 use crate::sync::{SyncServer, SyncState};
+use crate::telemetry::TelemetryMonitor;
 use crate::ui::explorer::{self, Command, Explorer};
 use crate::ui::overlay::Overlay;
 use crate::ui::theme::{self, Palette};
@@ -99,6 +100,7 @@ pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: Path
     } else {
         (None, None)
     };
+    let telemetry = TelemetryMonitor::start(db_path.clone(), model_dir.clone(), sync_wake.clone());
     #[cfg(windows)]
     let (tray_icon, tray_rx) = {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -135,6 +137,7 @@ pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: Path
             sync_server,
             sync_bind_error,
             sync_wake,
+            telemetry,
             pending_sync: Vec::new(),
             last_sync_received: None,
             started_at: Instant::now(),
@@ -257,6 +260,7 @@ struct Shared {
     sync_server: Option<SyncServer>,
     sync_bind_error: Option<String>,
     sync_wake: Arc<dyn Fn() + Send + Sync>,
+    telemetry: TelemetryMonitor,
     pending_sync: Vec<Conversation>,
     last_sync_received: Option<Instant>,
     started_at: Instant,
@@ -1449,6 +1453,11 @@ impl ApplicationHandler for App {
         self.poll_import();
         #[cfg(windows)]
         self.poll_tray(event_loop);
+        if let Some(view) = &self.view
+            && !self.shared.settings.performance_mode
+        {
+            view.window.request_redraw();
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1569,6 +1578,7 @@ impl View {
         };
         let window = Arc::new(event_loop.create_window(attributes).context("creating window")?);
         let gpu = Gpu::new(window.clone(), mode == Mode::Window)?;
+        shared.telemetry.set_gpu_name(gpu.adapter_name.clone());
         let graph_renderer = GraphRenderer::new(&gpu.device, gpu.config.format);
 
         let egui_ctx = egui::Context::default();
@@ -1987,6 +1997,9 @@ impl View {
         self.refresh_power_pause(&shared.settings, now);
         let perf_mode = shared.settings.performance_mode;
         let interactive = self.mode != Mode::Wallpaper;
+        shared.telemetry.set_active(
+            interactive && !perf_mode && shared.settings.show_telemetry && shared.explorer.selected.is_none(),
+        );
         let held = self.press.as_ref().filter(|p| p.dragging).map(|p| p.pane);
 
         let orbit_pivot = shared.explorer.selected.and_then(|i| shared.positions.get(i).copied());
@@ -2305,6 +2318,7 @@ impl View {
             shared.settings.browser_sync_port,
             shared.sync_bind_error.clone(),
         );
+        let telemetry = shared.telemetry.snapshot();
         let import_status_str = shared
             .import_job
             .as_ref()
@@ -2362,6 +2376,7 @@ impl View {
                 area,
                 import_status: import_status_str.as_deref(),
                 sync_status: sync_status.clone(),
+                telemetry: telemetry.clone(),
             };
             ui_response.merge(explorer.show(ui, input));
         });

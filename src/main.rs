@@ -7,6 +7,7 @@ mod importer;
 mod renderer;
 mod settings;
 mod sync;
+mod telemetry;
 mod ui;
 mod wallpaper;
 

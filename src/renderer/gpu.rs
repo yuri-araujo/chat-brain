@@ -22,6 +22,8 @@ pub struct Gpu {
     pub config: wgpu::SurfaceConfiguration,
     /// Lets near nodes hide what lies behind them; sized like the surface.
     pub depth: wgpu::TextureView,
+    /// Human-readable GPU adapter name reported by wgpu.
+    pub adapter_name: String,
 }
 
 impl Gpu {
@@ -42,6 +44,7 @@ impl Gpu {
             force_fallback_adapter: false,
         }))
         .context("no compatible GPU adapter")?;
+        let adapter_name = adapter.get_info().name;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("chat-brain"),
             required_limits: wgpu::Limits {
@@ -70,7 +73,7 @@ impl Gpu {
         check_size(&device, config.width, config.height)?;
         surface.configure(&device, &config);
         let depth = depth_view(&device, config.width, config.height);
-        Ok(Self { instance, surface, device, queue, config, depth })
+        Ok(Self { instance, surface, device, queue, config, depth, adapter_name })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<bool> {

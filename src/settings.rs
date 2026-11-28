@@ -58,6 +58,9 @@ pub struct Settings {
     /// Show the semi-transparent bottom-right Insights statistics card.
     #[serde(default = "default_true")]
     pub show_stats: bool,
+    /// Show the semi-transparent top-right System Monitor (CPU / GPU / RAM / Storage) card.
+    #[serde(default = "default_true")]
+    pub show_telemetry: bool,
     /// Per-metric visibility toggles for the bottom-right Insights widget.
     #[serde(default)]
     pub insights: InsightsConfig,
@@ -124,6 +127,7 @@ impl Default for Settings {
             labels: true,
             cluster_labels: true,
             show_stats: true,
+            show_telemetry: true,
             insights: InsightsConfig::default(),
             pulses: true,
             hover_highlight_anim: true,
