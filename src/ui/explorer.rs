@@ -20,7 +20,7 @@ use crate::importer::parser::Message;
 use crate::renderer;
 use crate::settings::{
     AccentPreset, BackdropStyle, BrainStructure, ColorMode, ColorPalette, DateFormat, Display, FontPreset,
-    LayoutEngine, NodeStyle, Settings, ThemePreset,
+    JellyFilterMode, LayoutEngine, MergeLabelStyle, MergeScope, NodeStyle, Settings, ThemePreset,
 };
 use crate::wallpaper::{self, Monitor};
 
@@ -157,6 +157,8 @@ pub struct Response {
     pub sync_changed: bool,
     /// Live-morphable brain structure shape changed.
     pub structure_changed: bool,
+    /// Concept merge level, scope, or label style changed.
+    pub merge_changed: bool,
     /// Base 3D layout engine changed (triggers background relayout).
     pub layout_engine_changed: bool,
     /// Windows logon startup toggle changed.
@@ -176,6 +178,7 @@ impl Response {
         self.perf_changed |= other.perf_changed;
         self.sync_changed |= other.sync_changed;
         self.structure_changed |= other.structure_changed;
+        self.merge_changed |= other.merge_changed;
         self.layout_engine_changed |= other.layout_engine_changed;
         self.autostart_changed |= other.autostart_changed;
         self.focus = other.focus.or(self.focus);
@@ -391,6 +394,12 @@ impl Explorer {
         };
         let before_edges = base_edge_inputs(input.settings);
         let before_node_scale = input.settings.node_scale.to_bits();
+        let before_jelly = (input.settings.cluster_jelly, input.settings.jelly_filter_mode);
+        let before_merge = (
+            input.settings.concept_merge_count,
+            input.settings.merge_label_style,
+            input.settings.merge_scope,
+        );
         let before_theme = input.settings.theme;
         let before_accent = input.settings.accent;
         let before_font = input.settings.font;
@@ -590,7 +599,7 @@ impl Explorer {
                         ui.multiply_opacity(0.45 + 0.55 * tab_t);
                         match self.tab {
                             Tab::Map => self.map_tab(ui, &mut input, &mut response),
-                            Tab::Clusters => self.clusters_tab(ui, &input, max_panel_h, &mut response),
+                            Tab::Clusters => self.clusters_tab(ui, &mut input, max_panel_h, &mut response),
                             Tab::Settings => self.settings_tab(ui, &mut input, max_panel_h, &mut response),
                         }
                     });
@@ -612,8 +621,17 @@ impl Explorer {
             response.base_edges_changed = true;
             response.scene_changed = true;
         }
-        if before_node_scale != input.settings.node_scale.to_bits() {
+        if before_node_scale != input.settings.node_scale.to_bits()
+            || before_jelly != (input.settings.cluster_jelly, input.settings.jelly_filter_mode)
+        {
             response.scene_changed = true;
+        }
+        if before_merge
+            != (input.settings.concept_merge_count, input.settings.merge_label_style, input.settings.merge_scope)
+        {
+            response.merge_changed = true;
+            response.scene_changed = true;
+            response.base_edges_changed = true;
         }
         if before_theme != input.settings.theme {
             if !input.settings.theme.is_light() {
@@ -700,14 +718,14 @@ impl Explorer {
         if free_w < 130.0 {
             return;
         }
-        let compact = free_w < 610.0;
+        let compact = free_w < 670.0;
         let minimal = free_w < 310.0;
         let bar_half = if minimal {
             66.0
         } else if compact {
             158.0
         } else {
-            302.0
+            332.0
         };
         let min_cx = left_edge + bar_half;
         let max_cx = (right_edge - bar_half).max(min_cx);
@@ -760,6 +778,19 @@ impl Explorer {
                             }
                             if !compact {
                                 hairline_v(ui, palette);
+                                if optical_pill_btn(
+                                    ui,
+                                    "Pools",
+                                    Some(palette.teal),
+                                    input.settings.cluster_jelly,
+                                    palette,
+                                )
+                                .on_hover_text("Toggle translucent concept jelly pools (J)")
+                                .clicked()
+                                {
+                                    input.settings.cluster_jelly = !input.settings.cluster_jelly;
+                                    response.scene_changed = true;
+                                }
                                 if optical_pill_btn(
                                     ui,
                                     "Sparks",
@@ -848,7 +879,7 @@ impl Explorer {
                             ("1 – 5", "Spectrum · Topics · Age · Hubs · Time"),
                             ("C · G", "Color palette · Brain structure"),
                             ("S · B · T", "Node shape · Backdrop · Theme"),
-                            ("P", "Performance mode (still frame)"),
+                            ("J · P", "Cluster jelly pools · Still mode"),
                             ("Left drag", "Rotate (around selected node)"),
                             ("Q / E / Arrows", "Orbit camera by keyboard"),
                             ("Right / Mid / Shift", "Pan across space"),
@@ -1663,6 +1694,15 @@ impl Explorer {
             input.settings.link_share = (percent / 100.0).clamp(0.001, 1.0);
         }
 
+        let max_concepts = input.graph.hierarchy.max_concepts();
+        if input.settings.cluster_jelly
+            && input.settings.jelly_filter_mode != JellyFilterMode::ActiveLinks
+            && max_concepts > 1
+        {
+            ui.add_space(4.0);
+            concept_merge_slider(ui, "CONCEPTS", input.settings, max_concepts, palette);
+        }
+
         let date_fmt = input.settings.date_format;
         let color_mode = input.settings.color_mode;
         let color_palette = input.settings.color_palette;
@@ -1846,7 +1886,7 @@ impl Explorer {
         }
     }
 
-    fn clusters_tab(&mut self, ui: &mut egui::Ui, input: &Input, max_panel_h: f32, response: &mut Response) {
+    fn clusters_tab(&mut self, ui: &mut egui::Ui, input: &mut Input, max_panel_h: f32, response: &mut Response) {
         let palette = input.palette;
         ui.horizontal(|ui| {
             ui.label(
@@ -1855,6 +1895,13 @@ impl Explorer {
                     .color(palette.amber),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if optical_pill_btn(ui, "Jelly pools", Some(palette.teal), input.settings.cluster_jelly, palette)
+                    .on_hover_text("Wrap groups connected by current Map Links in translucent metaball pools (J)")
+                    .clicked()
+                {
+                    input.settings.cluster_jelly = !input.settings.cluster_jelly;
+                    response.scene_changed = true;
+                }
                 if self.active_cluster.is_some()
                     && ui
                         .add(Button::new(RichText::new("Show all").font(FontId::monospace(10.0)).color(palette.teal)).frame(false))
@@ -1866,11 +1913,19 @@ impl Explorer {
                 }
             });
         });
+        let max_concepts = input.graph.hierarchy.max_concepts();
+        if max_concepts > 1
+            && (input.settings.merge_scope == MergeScope::PoolsAndTopics
+                || (input.settings.cluster_jelly && input.settings.jelly_filter_mode != JellyFilterMode::ActiveLinks))
+        {
+            ui.add_space(4.0);
+            concept_merge_slider(ui, "MERGE CONCEPTS", input.settings, max_concepts, palette);
+        }
         ui.add_space(3.0);
 
         ScrollArea::vertical()
             .id_salt("topics-list")
-            .max_height((max_panel_h - 190.0).max(180.0))
+            .max_height((max_panel_h - 230.0).max(160.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if input.graph.clusters.is_empty() {
@@ -1883,7 +1938,13 @@ impl Explorer {
                     let rgb = input.cluster_colors.get(cluster.id).copied().unwrap_or(palette.teal_rgb);
                     let dot_color = if active { palette.amber } else { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) };
                     let trailing = format!("{}", cluster.size);
-                    if aligned_list_row(ui, &cluster.label, &trailing, Some(dot_color), active, false, palette).clicked() {
+                    let mut row = aligned_list_row(ui, &cluster.label, &trailing, Some(dot_color), active, false, palette);
+                    if let Some(subs) = input.graph.cluster_subtopics.get(cluster.id)
+                        && subs.len() > 1
+                    {
+                        row = row.on_hover_text(format!("Merges: {}", subs.join(" · ")));
+                    }
+                    if row.clicked() {
                         if active {
                             self.active_cluster = None;
                         } else {
@@ -3603,6 +3664,66 @@ impl Explorer {
                     ui.add_space(2.0);
                     studio_toggle(ui, "Titles when zoomed in", &mut settings.labels, palette);
                     studio_toggle(ui, "Floating topic badges", &mut settings.cluster_labels, palette);
+                    studio_toggle(ui, "Cluster jelly pools", &mut settings.cluster_jelly, palette)
+                        .on_hover_text("Wrap concept groups in translucent organic metaball pools (J)");
+                    let max_concepts = input.graph.hierarchy.max_concepts();
+                    if settings.cluster_jelly {
+                        labelled_combo(
+                            ui,
+                            "Pool mode",
+                            palette,
+                            settings.jelly_filter_mode.label().to_owned(),
+                            170.0,
+                            |ui| {
+                                for mode in JellyFilterMode::ALL {
+                                    ui.selectable_value(&mut settings.jelly_filter_mode, mode, mode.label());
+                                }
+                            },
+                        );
+                        let pool_str = format!("{:.0}%", settings.jelly_opacity * 100.0);
+                        full_width_slider(
+                            ui,
+                            "Pool intensity",
+                            &pool_str,
+                            true,
+                            palette,
+                            &mut settings.jelly_opacity,
+                            0.25..=2.0,
+                            false,
+                            false,
+                        );
+                    }
+                    if max_concepts > 1 {
+                        if settings.merge_scope == MergeScope::PoolsAndTopics
+                            || (settings.cluster_jelly && settings.jelly_filter_mode != JellyFilterMode::ActiveLinks)
+                        {
+                            concept_merge_slider(ui, "Concept merge", settings, max_concepts, palette);
+                        }
+                        labelled_combo(
+                            ui,
+                            "Merge scope",
+                            palette,
+                            settings.merge_scope.label().to_owned(),
+                            140.0,
+                            |ui| {
+                                for scope in MergeScope::ALL {
+                                    ui.selectable_value(&mut settings.merge_scope, scope, scope.label());
+                                }
+                            },
+                        );
+                        labelled_combo(
+                            ui,
+                            "Merge labels",
+                            palette,
+                            settings.merge_label_style.label().to_owned(),
+                            160.0,
+                            |ui| {
+                                for style in MergeLabelStyle::ALL {
+                                    ui.selectable_value(&mut settings.merge_label_style, style, style.label());
+                                }
+                            },
+                        );
+                    }
                     studio_toggle(ui, "Bottom-right insights panel", &mut settings.show_stats, palette)
                         .on_hover_text("Semi-transparent statistics card in the bottom-right corner");
                     studio_toggle(ui, "Top-right system monitor", &mut settings.show_telemetry, palette)
@@ -3839,6 +3960,31 @@ impl Explorer {
                 });
                 ui.add_space(4.0);
             });
+    }
+}
+
+fn concept_merge_slider(
+    ui: &mut egui::Ui,
+    caption: &str,
+    settings: &mut Settings,
+    max_concepts: usize,
+    palette: Palette,
+) {
+    let max_u32 = (max_concepts as u32).max(1);
+    let cur = settings.concept_merge_count.clamp(1, max_u32);
+    let mut val = cur as f32;
+    let readout = if cur <= 1 {
+        "1 · ALL MERGED".to_owned()
+    } else if cur >= max_u32 {
+        format!("{max_u32} · ALL TOPICS")
+    } else {
+        let pct = (cur as f32 / max_u32 as f32) * 100.0;
+        format!("{cur}/{max_u32} · {pct:.0}%")
+    };
+    let resp = full_width_slider(ui, caption, &readout, max_u32 > 1, palette, &mut val, 1.0..=max_u32 as f32, false, true)
+        .on_hover_text("1 = all concepts merged into one jelly; max = all individual topics");
+    if resp.changed() {
+        settings.concept_merge_count = val.round().clamp(1.0, max_u32 as f32) as u32;
     }
 }
 

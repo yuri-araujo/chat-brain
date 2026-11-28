@@ -170,6 +170,28 @@ pub struct EdgeInstance {
     pub pulse_seed: f32,
 }
 
+/// One projected screen-space metaball lobe packed in a read-only GPU storage buffer.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct JellyLobeGpu {
+    /// `[screen_x_px, screen_y_px, inv_radius_px, weight]`.
+    pub data: [f32; 4],
+}
+
+/// One cluster's screen-space metaball jelly pool quad instance.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct JellyClusterInstance {
+    /// Clamped screen-space bounding quad `[min_x, min_y, max_x, max_y]` in physical pixels.
+    pub bounds_px: [f32; 4],
+    /// Straight-alpha sRGB color `[r, g, b, alpha]` (in `0..=1`, alpha scales intensity).
+    pub color: [f32; 4],
+    /// `[lobe_start, lobe_count, avg_depth, avg_radius_px]`.
+    pub meta: [f32; 4],
+    /// `[phase, focus_mode (-1 focus-dimmed, 0 static, +1 focused cluster), 0, 0]`.
+    pub style: [f32; 4],
+}
+
 /// A growable instance buffer.
 struct Instances {
     buffer: wgpu::Buffer,
@@ -204,6 +226,42 @@ impl Instances {
     }
 }
 
+/// A growable read-only GPU storage buffer (for projected cluster metaball lobes).
+struct StorageBuffer {
+    buffer: wgpu::Buffer,
+    capacity: u64,
+}
+
+impl StorageBuffer {
+    fn new(device: &wgpu::Device, label: &str) -> Self {
+        Self { buffer: Self::allocate(device, label, 1024), capacity: 1024 }
+    }
+
+    fn allocate(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size.max(64),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Uploads `items`; returns `true` if the backing buffer was reallocated (bind group must refresh).
+    fn upload<T: Pod>(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, label: &str, items: &[T]) -> bool {
+        let bytes: &[u8] = bytemuck::cast_slice(items);
+        let mut reallocated = false;
+        if bytes.len() as u64 > self.capacity {
+            self.capacity = (bytes.len() as u64).next_power_of_two();
+            self.buffer = Self::allocate(device, label, self.capacity);
+            reallocated = true;
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buffer, 0, bytes);
+        }
+        reallocated
+    }
+}
+
 const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
@@ -219,6 +277,7 @@ const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 struct Pipelines {
     bg: wgpu::RenderPipeline,
+    jelly: wgpu::RenderPipeline,
     core: wgpu::RenderPipeline,
     ghost: wgpu::RenderPipeline,
     halo_dark: wgpu::RenderPipeline,
@@ -227,7 +286,13 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, wgsl: &str) -> Self {
+    fn build(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        jelly_layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        wgsl: &str,
+    ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("graph"),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
@@ -269,7 +334,11 @@ impl Pipelines {
         let edge_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Unorm8x4, 4 => Float32, 5 => Float32
         ];
+        let jelly_attributes = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
+        ];
         let pipeline = |label: &str,
+                        pipe_layout: &wgpu::PipelineLayout,
                         vs: &str,
                         fs: &str,
                         stride: usize,
@@ -279,7 +348,7 @@ impl Pipelines {
                         blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(layout),
+                layout: Some(pipe_layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some(vs),
@@ -314,12 +383,24 @@ impl Pipelines {
             })
         };
         let premul = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        use wgpu::CompareFunction::{Less, LessEqual};
+        use wgpu::CompareFunction::{Always, Less, LessEqual};
         let node_stride = size_of::<NodeInstance>();
-        let core = pipeline("node cores", "vs_node_core", "fs_core", node_stride, &node_attributes, true, Less, premul);
-        let ghost = pipeline("dim nodes", "vs_node_core", "fs_core", node_stride, &node_attributes, false, Less, premul);
+        let jelly = pipeline(
+            "cluster jelly pools",
+            jelly_layout,
+            "vs_jelly",
+            "fs_jelly",
+            size_of::<JellyClusterInstance>(),
+            &jelly_attributes,
+            false,
+            Always,
+            premul,
+        );
+        let core = pipeline("node cores", layout, "vs_node_core", "fs_core", node_stride, &node_attributes, true, Less, premul);
+        let ghost = pipeline("dim nodes", layout, "vs_node_core", "fs_core", node_stride, &node_attributes, false, Less, premul);
         let halo_dark = pipeline(
             "node halos dark",
+            layout,
             "vs_node_halo",
             "fs_halo",
             node_stride,
@@ -330,6 +411,7 @@ impl Pipelines {
         );
         let halo_light = pipeline(
             "node halos light",
+            layout,
             "vs_node_halo",
             "fs_halo",
             node_stride,
@@ -338,9 +420,19 @@ impl Pipelines {
             LessEqual,
             premul,
         );
-        let edge = pipeline("edges", "vs_edge", "fs_edge", size_of::<EdgeInstance>(), &edge_attributes, false, Less, premul);
+        let edge = pipeline(
+            "edges",
+            layout,
+            "vs_edge",
+            "fs_edge",
+            size_of::<EdgeInstance>(),
+            &edge_attributes,
+            false,
+            Less,
+            premul,
+        );
 
-        Self { bg, core, ghost, halo_dark, halo_light, edge }
+        Self { bg, jelly, core, ghost, halo_dark, halo_light, edge }
     }
 }
 
@@ -367,6 +459,8 @@ pub struct GraphRenderer {
     #[cfg(debug_assertions)]
     pipeline_layout: wgpu::PipelineLayout,
     #[cfg(debug_assertions)]
+    jelly_pipeline_layout: wgpu::PipelineLayout,
+    #[cfg(debug_assertions)]
     format: wgpu::TextureFormat,
     #[cfg(debug_assertions)]
     shader_watch: ShaderWatch,
@@ -374,6 +468,11 @@ pub struct GraphRenderer {
     /// Byte distance between view slots, respecting the uniform offset alignment.
     globals_stride: u64,
     bind_group: wgpu::BindGroup,
+    jelly_bind_group_layout: wgpu::BindGroupLayout,
+    jelly_bind_group: wgpu::BindGroup,
+    jelly_clusters: Instances,
+    jelly_lobes: StorageBuffer,
+    jelly_view_ranges: [std::ops::Range<u32>; MAX_VIEWS],
     nodes: Instances,
     /// Leading lit nodes in `nodes`.
     solid: u32,
@@ -419,17 +518,40 @@ impl GraphRenderer {
                 }),
             }],
         });
+        let jelly_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("jelly lobes"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(size_of::<JellyLobeGpu>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let jelly_lobes = StorageBuffer::new(device, "jelly lobe storage");
+        let jelly_bind_group = Self::make_jelly_bind_group(device, &jelly_bind_group_layout, &jelly_lobes.buffer);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("graph"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipelines = Pipelines::build(device, &pipeline_layout, format, include_str!("shaders.wgsl"));
+        let jelly_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("jelly pools"),
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&jelly_bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pipelines =
+            Pipelines::build(device, &pipeline_layout, &jelly_pipeline_layout, format, include_str!("shaders.wgsl"));
 
         Self {
             pipelines,
             #[cfg(debug_assertions)]
             pipeline_layout,
+            #[cfg(debug_assertions)]
+            jelly_pipeline_layout,
             #[cfg(debug_assertions)]
             format,
             #[cfg(debug_assertions)]
@@ -437,11 +559,28 @@ impl GraphRenderer {
             globals,
             globals_stride,
             bind_group,
+            jelly_bind_group_layout,
+            jelly_bind_group,
+            jelly_clusters: Instances::new(device, "jelly cluster instances"),
+            jelly_lobes,
+            jelly_view_ranges: std::array::from_fn(|_| 0..0),
             nodes: Instances::new(device, "node instances"),
             solid: 0,
             base_edges: Instances::new(device, "base edge instances"),
             focus_edges: Instances::new(device, "focus edge instances"),
         }
+    }
+
+    fn make_jelly_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("jelly lobes"),
+            layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+        })
     }
 
     /// In debug builds, polls `src/renderer/shaders.wgsl` and hot-reloads the GPU pipelines
@@ -466,7 +605,7 @@ impl GraphRenderer {
 
         // Compile under a validation error scope so a WGSL typo logs cleanly without crashing.
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let next = Pipelines::build(device, &self.pipeline_layout, self.format, &source);
+        let next = Pipelines::build(device, &self.pipeline_layout, &self.jelly_pipeline_layout, self.format, &source);
         match pollster::block_on(guard.pop()) {
             None => {
                 self.pipelines = next;
@@ -483,6 +622,32 @@ impl GraphRenderer {
     #[cfg(debug_assertions)]
     pub fn next_reload_check(&self) -> Instant {
         self.shader_watch.next_check
+    }
+
+    /// Uploads projected per-view cluster jelly pools and their packed metaball lobes.
+    pub fn set_jelly_views(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        clusters: &[JellyClusterInstance],
+        lobes: &[JellyLobeGpu],
+        view_ranges: &[std::ops::Range<u32>],
+    ) {
+        self.jelly_clusters.upload(device, queue, "jelly cluster instances", clusters);
+        if self.jelly_lobes.upload(device, queue, "jelly lobe storage", lobes) {
+            self.jelly_bind_group =
+                Self::make_jelly_bind_group(device, &self.jelly_bind_group_layout, &self.jelly_lobes.buffer);
+        }
+        for (i, slot) in self.jelly_view_ranges.iter_mut().enumerate() {
+            *slot = view_ranges.get(i).cloned().unwrap_or(0..0);
+        }
+    }
+
+    /// Disables jelly pool drawing for the current frame with zero GPU buffer uploads.
+    pub fn clear_jelly(&mut self) {
+        for slot in &mut self.jelly_view_ranges {
+            *slot = 0..0;
+        }
     }
 
     /// Uploads the base edge buffer (only when links, colors, or static filters change).
@@ -511,13 +676,22 @@ impl GraphRenderer {
         }
     }
 
-    /// Draws the backdrop, then the 3D brain cleanly on top.
+    /// Draws the backdrop, optional translucent cluster jelly pools, then the 3D brain cleanly on top.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, is_light: bool) {
-        let offset = (view.min(MAX_VIEWS - 1) as u64 * self.globals_stride) as u32;
+        let view_idx = view.min(MAX_VIEWS - 1);
+        let offset = (view_idx as u64 * self.globals_stride) as u32;
         pass.set_bind_group(0, &self.bind_group, &[offset]);
 
         pass.set_pipeline(&self.pipelines.bg);
         pass.draw(0..3, 0..1);
+
+        let jelly_range = self.jelly_view_ranges[view_idx].clone();
+        if !jelly_range.is_empty() {
+            pass.set_pipeline(&self.pipelines.jelly);
+            pass.set_bind_group(1, &self.jelly_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.jelly_clusters.buffer.slice(..));
+            pass.draw(0..6, jelly_range);
+        }
 
         let halo = if is_light { &self.pipelines.halo_light } else { &self.pipelines.halo_dark };
         let nodes = (&self.nodes.buffer, 0..self.solid, self.solid..self.nodes.count);
@@ -550,5 +724,109 @@ mod tests {
         };
         let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
         let _renderer = GraphRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+    }
+
+    #[test]
+    fn jelly_pipeline_renders_visible_finite_pixels_on_gpu() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = GraphRenderer::new(&device, format);
+
+        let size = 64u32;
+        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("jelly test target"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = depth_view(&device, size, size);
+
+        let globals = Globals {
+            view_proj: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            screen: [size as f32, size as f32, 1.0, 64.0],
+            params: [2.0, 26.0, 10.0, 100.0],
+            bg_time: [0.04, 0.05, 0.08, 1.2],
+            teal_pulse: [0.3, 0.85, 0.8, 0.0],
+            amber_light: [0.9, 0.7, 0.3, 0.0],
+            atmosphere: [0.0, 0.0, 0.0, 0.0],
+            focus_anim: [1.0, 0.0, 0.0, 0.0],
+        };
+        renderer.set_views(&queue, &[globals]);
+
+        let lobes = [
+            JellyLobeGpu { data: [28.0, 32.0, 1.0 / 20.0, 1.0] },
+            JellyLobeGpu { data: [36.0, 32.0, 1.0 / 20.0, 1.0] },
+        ];
+        let clusters = [JellyClusterInstance {
+            bounds_px: [0.0, 0.0, size as f32, size as f32],
+            color: [0.20, 0.88, 0.84, 1.0],
+            meta: [0.0, 2.0, 12.0, 20.0],
+            style: [0.0, 0.0, 0.0, 0.0],
+        }];
+        renderer.set_jelly_views(&device, &queue, &clusters, &lobes, std::slice::from_ref(&(0..1)));
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("jelly test") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("jelly test pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            renderer.draw(&mut pass, 0, false);
+        }
+
+        let bytes_per_row = 256u32; // aligned to COPY_BYTES_PER_ROW_ALIGNMENT
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("jelly readback"),
+            size: u64::from(bytes_per_row * size),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            color_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(size) },
+            },
+            wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range();
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let off = (y * bytes_per_row + x * 4) as usize;
+            [data[off], data[off + 1], data[off + 2], data[off + 3]]
+        };
+        let corner = px(2, 2);
+        let center = px(32, 32);
+        let rim = (12..32).map(|x| px(x, 32)[1]).max().unwrap();
+        assert!(center[1] > corner[1] + 10, "jelly interior must tint visibly: center={center:?} corner={corner:?}");
+        assert!(rim > center[1] + 20, "jelly meniscus rim must glow brighter than center: rim={rim} center={center:?}");
     }
 }

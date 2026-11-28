@@ -24,6 +24,7 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
+@group(1) @binding(0) var<storage, read> jelly_lobes: array<vec4<f32>>;
 
 const HALO: f32 = 3.2;
 const CULLED: vec4<f32> = vec4<f32>(0.0, 0.0, 2.0, 1.0);
@@ -253,6 +254,151 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
     let n2 = hash21(in.clip.xy + 19.7);
     let dither = (n1 + n2 - 1.0) / 255.0;
     return vec4<f32>(clamp(col + dither, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// ---------- Organic Translucent Cluster "Jelly Pools" (Screen-Space Metaballs) ----------
+
+struct JellyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) pixel_pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) pool_info: vec4<f32>,
+    @location(4) style: vec4<f32>,
+};
+
+@vertex
+fn vs_jelly(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) bounds_px: vec4<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) pool_info: vec4<f32>,
+    @location(3) style: vec4<f32>,
+) -> JellyOut {
+    var out: JellyOut;
+    let u = quad_corner(vertex) * 0.5 + vec2<f32>(0.5, 0.5);
+    let pixel_pos = mix(bounds_px.xy, bounds_px.zw, u);
+    let ndc = vec2<f32>(
+        (pixel_pos.x / max(globals.screen.x, 1.0)) * 2.0 - 1.0,
+        1.0 - (pixel_pos.y / max(globals.screen.y, 1.0)) * 2.0,
+    );
+    out.clip = vec4<f32>(ndc, 0.999, 1.0);
+    out.pixel_pos = pixel_pos;
+    out.uv = u;
+    out.color = color;
+    out.pool_info = pool_info;
+    out.style = style;
+    return out;
+}
+
+@fragment
+fn fs_jelly(in: JellyOut) -> @location(0) vec4<f32> {
+    let start = u32(in.pool_info.x);
+    let count = u32(in.pool_info.y);
+    var field = 0.0;
+    var grad = vec2<f32>(0.0);
+
+    for (var i = 0u; i < count; i = i + 1u) {
+        let lobe = jelly_lobes[start + i];
+        let diff = (in.pixel_pos - lobe.xy) * lobe.z;
+        let u2 = dot(diff, diff);
+        if u2 < 1.0 {
+            let k = 1.0 - u2;
+            let k2 = k * k;
+            let w = lobe.w;
+            field = field + k2 * k * w;
+            grad = grad + diff * (-6.0 * k2 * w * lobe.z);
+        }
+    }
+
+    if field <= 0.0005 {
+        discard;
+    }
+
+    let perf_mode = globals.focus_anim.w > 0.5;
+    let t = globals.bg_time.w;
+    let phase = in.style.x;
+    let wobble = select(
+        (sin(in.uv.x * 5.4 + t * 0.85 + phase) * cos(in.uv.y * 4.8 - t * 0.65 + phase * 1.63)
+            + 0.42 * sin((in.uv.x - in.uv.y) * 7.1 - t * 0.50 + phase * 2.31))
+            * 0.015,
+        0.0,
+        perf_mode,
+    );
+    let thresh = 0.28 + wobble;
+
+    let avg_r_px = max(in.pool_info.w, 12.0);
+    let grad_len = length(grad);
+    let safe_grad = max(grad_len, 0.14 / avg_r_px);
+    let sdf_px = (thresh - field) / safe_grad;
+    let px_scale = max(globals.screen.z, 1.0);
+    let sdf_pt = sdf_px / px_scale;
+    if sdf_pt > 16.0 {
+        discard;
+    }
+
+    // Smoothly dim unrelated jelly pools & lift the focused node's pool in lockstep with FocusAnim.
+    let dim_blend = globals.focus_anim.z;
+    let focus_mode = in.style.y;
+    var focus_mul = 1.0;
+    if focus_mode < -0.5 {
+        focus_mul = mix(1.0, 0.04, dim_blend);
+    } else if focus_mode > 0.5 {
+        focus_mul = mix(1.0, 1.35, dim_blend);
+    }
+
+    let is_light = globals.amber_light.w > 0.5;
+    let avg_depth = in.pool_info.z;
+    let fog = fog_factor(avg_depth);
+    let depth_fade = 1.0 - select(0.45, 0.36, is_light) * fog;
+    let base_rgb = fogged(in.color.rgb, avg_depth);
+
+    // Resolution-independent liquid membrane shading: translucent interior, Fresnel meniscus
+    // thickening toward the rim, crisp glowing edge, upper-left wet specular sheen, and soft aura.
+    // Note: keep smoothstep edges ascending and square via `x * x` (never `pow(neg, 2.0)` in HLSL/DX12).
+    let inside = 1.0 - smoothstep(-0.95, 0.95, sdf_pt);
+    let depth_in = max(-sdf_pt, 0.0);
+    let n2d = -grad / max(grad_len, 1e-5);
+    let rim_w = clamp(avg_r_px / px_scale * 0.26, 7.0, 24.0);
+    let edge_band = exp(-depth_in / rim_w) * inside;
+    let rim_u = sdf_pt / 1.55;
+    let crisp_rim = exp(-(rim_u * rim_u));
+    let density = (1.0 - exp(-max(field - thresh, 0.0) * 1.15)) * inside;
+
+    let light_dir = normalize(vec2<f32>(-0.58, -0.81));
+    let spec_align = clamp(dot(n2d, light_dir), 0.0, 1.0);
+    let gloss_u = (depth_in - 2.6) / 3.4;
+    let gloss_band = exp(-(gloss_u * gloss_u)) * inside;
+    let spec = pow(spec_align, 2.8) * gloss_band;
+    let bounce_align = clamp(dot(n2d, -light_dir), 0.0, 1.0);
+    let bounce = (bounce_align * bounce_align) * exp(-depth_in / (rim_w * 0.72)) * inside;
+    let outer_aura = exp(-max(sdf_pt, 0.0) / 8.0) * (1.0 - inside);
+
+    let gain = in.color.a * focus_mul * depth_fade;
+    var out_rgb: vec3<f32>;
+    var out_a: f32;
+    if is_light {
+        let body_a = (0.095 + 0.115 * edge_band + 0.045 * density) * inside;
+        let rim_a = crisp_rim * 0.46;
+        let aura_a = outer_aura * 0.062;
+        let spec_a = spec * 0.30;
+        out_a = clamp((body_a + rim_a + aura_a + spec_a) * gain, 0.0, 0.88);
+        let rim_col = base_rgb * 0.70;
+        let body_col = mix(base_rgb, base_rgb * 0.88, edge_band * 0.45);
+        let blended = mix(body_col, rim_col, clamp(crisp_rim * 0.76, 0.0, 0.86));
+        out_rgb = mix(blended, vec3<f32>(1.0, 0.995, 0.99), clamp(spec * 0.72, 0.0, 0.78));
+    } else {
+        let body_a = (0.105 + 0.130 * edge_band + 0.048 * density) * inside;
+        let rim_a = crisp_rim * 0.50;
+        let aura_a = outer_aura * 0.090;
+        let spec_a = spec * 0.34;
+        out_a = clamp((body_a + rim_a + aura_a + spec_a) * gain, 0.0, 0.88);
+        let rim_col = mix(base_rgb, vec3<f32>(0.97, 0.99, 1.0), 0.38);
+        let body_col = base_rgb * (0.96 + 0.20 * edge_band + 0.16 * bounce);
+        let blended = mix(body_col, rim_col, clamp(crisp_rim * 0.74, 0.0, 0.84));
+        out_rgb = mix(blended, vec3<f32>(0.98, 0.99, 1.0), clamp(spec * 0.70, 0.0, 0.76));
+    }
+    return vec4<f32>(min(out_rgb, vec3<f32>(1.0)) * out_a, out_a);
 }
 
 // ---------- Sculptural Nodes (8 Switchable SDF Styles) ----------

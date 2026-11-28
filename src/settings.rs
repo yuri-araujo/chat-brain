@@ -55,6 +55,24 @@ pub struct Settings {
     pub labels: bool,
     /// Draw floating topic labels over semantic clusters when zoomed out.
     pub cluster_labels: bool,
+    /// Render translucent metaball "jelly pools" around semantic clusters of related nodes.
+    #[serde(default)]
+    pub cluster_jelly: bool,
+    /// Controls which pools render (all merged concepts, hovered/selected only, active Map Links, or zoom-in).
+    #[serde(default)]
+    pub jelly_filter_mode: JellyFilterMode,
+    /// Target number of merged concept groups (`1..=max_concepts`); `1` merges everything into one pool.
+    #[serde(default = "default_merge_count")]
+    pub concept_merge_count: u32,
+    /// How merged concept groups are named (Auto blend, Broad umbrella concepts, or TF-IDF keywords).
+    #[serde(default)]
+    pub merge_label_style: MergeLabelStyle,
+    /// Whether the concept merge slider affects Jelly Pools + Topics + badges, or Jelly Pools only.
+    #[serde(default)]
+    pub merge_scope: MergeScope,
+    /// Opacity multiplier (`0.25..=2.0`) for cluster jelly pools.
+    #[serde(default = "default_one")]
+    pub jelly_opacity: f32,
     /// Show the semi-transparent bottom-right Insights statistics card.
     #[serde(default = "default_true")]
     pub show_stats: bool,
@@ -126,6 +144,12 @@ impl Default for Settings {
             backdrop: BackdropStyle::Orbs,
             labels: true,
             cluster_labels: true,
+            cluster_jelly: false,
+            jelly_filter_mode: JellyFilterMode::default(),
+            concept_merge_count: default_merge_count(),
+            merge_label_style: MergeLabelStyle::default(),
+            merge_scope: MergeScope::default(),
+            jelly_opacity: 1.0,
             show_stats: true,
             show_telemetry: true,
             insights: InsightsConfig::default(),
@@ -742,8 +766,85 @@ pub enum Display {
     Monitor(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum JellyFilterMode {
+    /// Show all `concept_merge_count` merged concept pools across the map.
+    #[default]
+    AllMerged,
+    /// Keep the full map clean and bloom a jelly pool only for the hovered, selected, or filtered group.
+    FocusOnly,
+    /// Wrap communities connected strictly by the Map tab's current Links slider.
+    ActiveLinks,
+    /// Stay subtle/hidden when zoomed out and smoothly bloom pools as you zoom into a neighborhood.
+    ZoomAdaptive,
+}
+
+impl JellyFilterMode {
+    pub const ALL: [Self; 4] = [Self::AllMerged, Self::FocusOnly, Self::ActiveLinks, Self::ZoomAdaptive];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AllMerged => "All merged pools",
+            Self::FocusOnly => "Hovered / Selected only",
+            Self::ActiveLinks => "Current Map Links",
+            Self::ZoomAdaptive => "Zoom-in reveal",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum MergeLabelStyle {
+    /// Broad umbrella concept names when heavily merged (`<= 8`), sharpening into TF-IDF keywords as you split finer.
+    #[default]
+    Blend,
+    /// Broad semantic umbrella category names matched via local multilingual embeddings.
+    Umbrella,
+    /// Specific keywords synthesized directly from conversation titles via TF-IDF.
+    TfIdf,
+}
+
+impl MergeLabelStyle {
+    pub const ALL: [Self; 3] = [Self::Blend, Self::Umbrella, Self::TfIdf];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blend => "Auto (Umbrella + Keywords)",
+            Self::Umbrella => "Broad Concepts",
+            Self::TfIdf => "Keywords (TF-IDF)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum MergeScope {
+    /// Concept merge slider updates Jelly Pools, Topics tab, floating topic badges, and Topic coloring together.
+    #[default]
+    PoolsAndTopics,
+    /// Concept merge slider controls only the Jelly Pools, leaving Topics tab and badges on base topics.
+    PoolsOnly,
+}
+
+impl MergeScope {
+    pub const ALL: [Self; 2] = [Self::PoolsAndTopics, Self::PoolsOnly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PoolsAndTopics => "Pools, Topics & Badges",
+            Self::PoolsOnly => "Jelly Pools only",
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_merge_count() -> u32 {
+    8
 }
 
 fn default_sync_port() -> u16 {

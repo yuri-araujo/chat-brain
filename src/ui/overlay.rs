@@ -182,7 +182,7 @@ impl Overlay<'_> {
 
         // Editorial monospace floating cluster pills when zoomed out or showing most of the map.
         let macro_overview = !everything
-            || (self.graph.clusters.len() >= 2
+            || (!self.graph.clusters.is_empty()
                 && in_safe_count >= 24
                 && self.selected.is_none()
                 && self.search.is_none());

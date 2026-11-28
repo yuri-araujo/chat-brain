@@ -19,6 +19,7 @@ use crate::graph::{self, Graph};
 use crate::importer;
 use crate::importer::parser::Conversation;
 use crate::renderer::gpu::{DEPTH_FORMAT, Globals, Gpu, GraphRenderer};
+use crate::renderer::jelly::{JellyCache, JellyView};
 use crate::renderer::{self, Bounds, Camera, Highlight, Scene, SceneCache, ThemeColors, wrap_angle};
 use crate::settings::{BackdropStyle, BrainStructure, ColorMode, DEFAULT_PITCH, Settings};
 use crate::sync::{SyncServer, SyncState};
@@ -53,6 +54,7 @@ const SYNC_MAX_COALESCE: usize = 15;
 
 pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: PathBuf, wallpaper: bool) -> Result<()> {
     let settings = Settings::load(&conn, graph.edges.len())?;
+    graph.sync_merge_view(&settings);
     let initial_positions = graph::structure::generate(&graph, settings.structure);
     graph.apply_positions(&initial_positions);
     let initial_bounds = Bounds::of(&initial_positions);
@@ -101,6 +103,21 @@ pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: Path
         (None, None)
     };
     let telemetry = TelemetryMonitor::start(db_path.clone(), model_dir.clone(), sync_wake.clone());
+    let proto_rx = if !graph.hierarchy.prototypes_ready && !graph.hierarchy.is_empty() {
+        let (ptx, prx) = std::sync::mpsc::channel();
+        let p_db = db_path.clone();
+        let p_model = model_dir.clone();
+        let p_wake = sync_wake.clone();
+        std::thread::spawn(move || {
+            if let Ok(vecs) = graph::hierarchy::embed_and_cache_prototypes(&p_db, &p_model) {
+                let _ = ptx.send(vecs);
+                p_wake();
+            }
+        });
+        Some(prx)
+    } else {
+        None
+    };
     #[cfg(windows)]
     let (tray_icon, tray_rx) = {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -138,6 +155,7 @@ pub fn run(conn: Connection, mut graph: Graph, db_path: PathBuf, model_dir: Path
             sync_bind_error,
             sync_wake,
             telemetry,
+            proto_rx,
             pending_sync: Vec::new(),
             last_sync_received: None,
             started_at: Instant::now(),
@@ -261,6 +279,8 @@ struct Shared {
     sync_bind_error: Option<String>,
     sync_wake: Arc<dyn Fn() + Send + Sync>,
     telemetry: TelemetryMonitor,
+    /// Optional one-shot receiver for asynchronously embedded umbrella concept prototypes.
+    proto_rx: Option<std::sync::mpsc::Receiver<Vec<Vec<f32>>>>,
     pending_sync: Vec<Conversation>,
     last_sync_received: Option<Instant>,
     started_at: Instant,
@@ -303,6 +323,7 @@ impl Shared {
                 .collect();
             if matched * 2 >= target.len() {
                 graph.apply_positions(&from);
+                graph.sync_merge_view(&self.settings);
                 self.positions = from.clone();
                 self.bounds = Bounds::of(&target);
                 self.morph = StructureMorph::begin(self.settings.structure, from, target, &graph);
@@ -312,6 +333,7 @@ impl Shared {
             }
         }
         graph.apply_positions(&target);
+        graph.sync_merge_view(&self.settings);
         self.positions = target.clone();
         self.bounds = Bounds::of(&self.positions);
         self.morph = StructureMorph::settled(self.settings.structure, target);
@@ -643,6 +665,12 @@ struct View {
     panel_open: bool,
     /// Cached base scene (colors, radii, visible edges) so hovering doesn't recompute everything.
     scene_cache: Option<SceneCache>,
+    /// Cached 3D metaball lobe layout and live cluster jelly pools.
+    jelly_cache: JellyCache,
+    jelly_dirty: bool,
+    /// Smoothly animated visibility (`0.0..=1.0`) for cluster jelly pools.
+    jelly_blend: f32,
+    last_jelly_blend: Option<Instant>,
     /// Last built instance data; hit testing keeps using it while a rebuild is pending.
     scene: Option<Scene>,
     scene_dirty: bool,
@@ -912,6 +940,24 @@ impl App {
     }
 
     fn poll_import(&mut self) {
+        if let Some(rx) = self.shared.proto_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(vecs) => {
+                    self.shared.proto_rx = None;
+                    self.shared.graph.hierarchy.apply_prototypes(&vecs);
+                    self.shared.graph.sync_merge_view(&self.shared.settings);
+                    if let Some(view) = self.view.as_mut() {
+                        view.jelly_dirty = true;
+                        view.window.request_redraw();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.shared.proto_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         // Drain any newly synced conversations from the browser extension into a coalesced queue.
         let mut received_any = false;
         while let Ok(batch) = self.shared.sync_rx.try_recv() {
@@ -956,6 +1002,8 @@ impl App {
                     self.shared.reload_graph(graph, refit_camera);
                     if let Some(view) = self.view.as_mut() {
                         view.scene_cache = None;
+                        view.jelly_cache.invalidate();
+                        view.jelly_dirty = true;
                         view.scene = None;
                         view.scene_dirty = true;
                         view.base_edges_dirty = true;
@@ -1408,6 +1456,11 @@ impl ApplicationHandler for App {
                         shared.set_structure(shared.settings.structure, shared.settings.performance_mode);
                         view.scene_dirty = true;
                         view.base_edges_dirty = true;
+                        view.jelly_dirty = true;
+                    }
+                    Key::Character("j" | "J") => {
+                        shared.settings.cluster_jelly = !shared.settings.cluster_jelly;
+                        view.jelly_dirty = true;
                     }
                     Key::Character("t" | "T") => {
                         shared.settings.toggle_light_dark();
@@ -1431,11 +1484,13 @@ impl ApplicationHandler for App {
                         theme::apply_performance_mode(&view.egui_ctx, shared.settings.performance_mode);
                         if shared.settings.performance_mode {
                             view.stop_all_animations();
+                            view.jelly_blend = if shared.settings.cluster_jelly { 1.0 } else { 0.0 };
                             if shared.step_morph(true, Instant::now())
                                 || view.scene_cache.as_mut().is_some_and(|c| c.step_color_blend(true, Instant::now()))
                             {
                                 view.scene_dirty = true;
                                 view.base_edges_dirty = true;
+                                view.jelly_dirty = true;
                             }
                         }
                     }
@@ -1482,6 +1537,7 @@ impl ApplicationHandler for App {
             if view.power_paused
                 && (self.shared.settings.spin
                     || self.shared.settings.pulses
+                    || self.shared.settings.cluster_jelly
                     || self.shared.settings.backdrop.animates())
             {
                 let now = Instant::now();
@@ -1609,6 +1665,10 @@ impl View {
             active: 0,
             panel_open: mode == Mode::Window,
             scene_cache: None,
+            jelly_cache: JellyCache::default(),
+            jelly_dirty: true,
+            jelly_blend: if shared.settings.cluster_jelly { 1.0 } else { 0.0 },
+            last_jelly_blend: None,
             scene: None,
             scene_dirty: true,
             base_edges_dirty: true,
@@ -1643,6 +1703,7 @@ impl View {
         self.last_anim = None;
         self.scene_dirty = true;
         self.base_edges_dirty = true;
+        self.jelly_dirty = true;
         self.window.request_redraw();
     }
 
@@ -1676,6 +1737,7 @@ impl View {
     fn stop_all_animations(&mut self) {
         self.last_anim = None;
         self.last_theme_blend = None;
+        self.last_jelly_blend = None;
         self.next_repaint = None;
         for pane in &mut self.panes {
             pane.motion.pan = [0.0; 2];
@@ -2042,8 +2104,9 @@ impl View {
         let spin_active = !perf_mode && shared.settings.spin && !self.power_paused;
         let backdrop_active = !perf_mode && shared.settings.backdrop.animates() && !self.power_paused;
         let pulse_active = !perf_mode && shared.settings.pulses && !self.power_paused;
+        let jelly_active = !perf_mode && shared.settings.cluster_jelly && !self.power_paused;
         let timeline_active = !perf_mode && shared.explorer.timeline_playing;
-        let ambient_animating = spin_active || backdrop_active || pulse_active || timeline_active;
+        let ambient_animating = spin_active || backdrop_active || pulse_active || jelly_active || timeline_active;
 
         let anim_dt = if ambient_animating {
             let dt = self.last_anim.map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
@@ -2129,11 +2192,45 @@ impl View {
 
         // If a UI control (e.g. LINKS slider, theme, topic filter) dirtied the scene during this
         // frame, rebuild immediately before GPU draw so sliders have 0-frame lag and never stutter.
-        if self.scene_dirty || self.base_edges_dirty {
+        let jelly_goal = if shared.settings.cluster_jelly { 1.0f32 } else { 0.0f32 };
+        let jelly_blending = if perf_mode {
+            self.jelly_blend = jelly_goal;
+            self.last_jelly_blend = None;
+            false
+        } else if (self.jelly_blend - jelly_goal).abs() > 0.002 {
+            let dt = self.last_jelly_blend.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.05));
+            let step = dt / 0.38;
+            if jelly_goal > self.jelly_blend {
+                self.jelly_blend = (self.jelly_blend + step).min(1.0);
+            } else {
+                self.jelly_blend = (self.jelly_blend - step).max(0.0);
+            }
+            let moving = (self.jelly_blend - jelly_goal).abs() > 0.002;
+            if !moving {
+                self.jelly_blend = jelly_goal;
+            }
+            self.last_jelly_blend = moving.then_some(now);
+            if moving {
+                self.window.request_redraw();
+            }
+            moving
+        } else {
+            self.jelly_blend = jelly_goal;
+            self.last_jelly_blend = None;
+            false
+        };
+        if self.scene_dirty || self.base_edges_dirty || self.jelly_dirty {
             self.sync_scene(shared, interactive);
         }
 
-        if ambient_animating && !camera_moving && !theme_blending && !focus_moving && !morph_moving && !color_blending {
+        if ambient_animating
+            && !camera_moving
+            && !theme_blending
+            && !focus_moving
+            && !morph_moving
+            && !color_blending
+            && !jelly_blending
+        {
             if self.mode == Mode::Window {
                 // Interactive window runs at native display refresh (AutoVsync) so rotating
                 // labels and twinkling starlight glide smoothly without 30fps stepping.
@@ -2144,6 +2241,29 @@ impl View {
                 let frame_at = now + interval;
                 self.next_repaint = Some(self.next_repaint.map_or(frame_at, |at| at.min(frame_at)));
             }
+        }
+
+        if self.jelly_blend > 0.002 && !self.jelly_cache.world.islands.is_empty() {
+            let eased_jelly = 1.0 - (1.0 - self.jelly_blend).powi(3);
+            let jelly_views: Vec<JellyView<'_>> = self
+                .panes
+                .iter()
+                .map(|p| JellyView {
+                    camera: &p.camera,
+                    viewport: p.region.size,
+                    pixel_ratio: p.region.scale,
+                    zoom_ratio: p.camera.distance / p.fit_distance.max(1e-4),
+                })
+                .collect();
+            let (j_clusters, j_lobes, j_ranges) = self.jelly_cache.world.project_views(
+                &jelly_views,
+                shared.settings.jelly_filter_mode,
+                shared.settings.jelly_opacity,
+                eased_jelly,
+            );
+            self.graph_renderer.set_jelly_views(&self.gpu.device, &self.gpu.queue, &j_clusters, &j_lobes, &j_ranges);
+        } else {
+            self.graph_renderer.clear_jelly();
         }
 
         let node_scale = shared.settings.node_scale;
@@ -2238,7 +2358,10 @@ impl View {
     /// Rebuilds only the dirty GPU layers: base edges ONLY when links/colors/static filters
     /// changed; nodes + tiny focus-edges overlay when focus/scale changed.
     fn sync_scene(&mut self, shared: &Shared, interactive: bool) {
-        if !self.scene_dirty && !self.base_edges_dirty && self.scene.is_some() {
+        let want_jelly = shared.settings.cluster_jelly || self.jelly_blend > 0.002;
+        let need_scene = self.scene_dirty || self.base_edges_dirty || self.scene.is_none();
+        let need_jelly = want_jelly && (self.jelly_dirty || need_scene);
+        if !need_scene && !need_jelly {
             return;
         }
         let rebuild_base = self.base_edges_dirty || self.scene.is_none();
@@ -2260,6 +2383,20 @@ impl View {
         } else {
             Highlight { focus: None, search: None, cluster: None, time_window: None, replay: None }
         };
+        if need_jelly {
+            self.jelly_cache.rebuild(
+                &shared.graph,
+                &shared.morph.target,
+                cache,
+                &shared.settings,
+                &highlight,
+                shared.bounds,
+            );
+            self.jelly_dirty = false;
+        }
+        if !need_scene {
+            return;
+        }
         let center = shared.bounds.center;
         if rebuild_base {
             let (base_edges, visible_edges) =
@@ -2394,13 +2531,32 @@ impl View {
             theme::apply_performance_mode(&self.egui_ctx, shared.settings.performance_mode);
             if shared.settings.performance_mode {
                 self.stop_all_animations();
+                self.jelly_blend = if shared.settings.cluster_jelly { 1.0 } else { 0.0 };
                 if shared.step_morph(true, Instant::now())
                     || self.scene_cache.as_mut().is_some_and(|c| c.step_color_blend(true, Instant::now()))
                 {
                     self.scene_dirty = true;
                     self.base_edges_dirty = true;
+                    self.jelly_dirty = true;
                 }
             }
+            self.window.request_redraw();
+        }
+        if ui_response.merge_changed {
+            shared.graph.sync_merge_view(&shared.settings);
+            if shared.explorer.active_cluster.is_some_and(|cid| cid >= shared.graph.clusters.len()) {
+                shared.explorer.active_cluster = None;
+            }
+            // Cluster-driven structures (like Topic Islands, Galaxy, Cortex) smoothly morph to
+            // physically pull apart or fuse the newly merged concepts in 3D space!
+            if shared.settings.merge_scope == crate::settings::MergeScope::PoolsAndTopics
+                && shared.settings.structure != BrainStructure::Nebula
+            {
+                shared.set_structure(shared.settings.structure, shared.settings.performance_mode);
+            }
+            self.jelly_dirty = true;
+            self.scene_dirty = true;
+            self.base_edges_dirty = true;
             self.window.request_redraw();
         }
         if ui_response.structure_changed || shared.morph.active != shared.settings.structure {

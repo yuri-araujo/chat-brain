@@ -208,7 +208,7 @@ fn pick_cluster_label(
         .unwrap_or_else(|| "Misc".to_owned())
 }
 
-fn title_terms(title: &str) -> Vec<String> {
+pub(crate) fn title_terms(title: &str) -> Vec<String> {
     title
         .split(|c: char| !c.is_alphanumeric() && c != '+' && c != '#')
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
@@ -216,11 +216,11 @@ fn title_terms(title: &str) -> Vec<String> {
         .collect()
 }
 
-fn title_case(word: &str) -> String {
+pub(crate) fn title_case(word: &str) -> String {
     // Keep common short acronyms uppercase if purely ASCII (e.g. sql, api, css, gpu, llm).
     if matches!(
         word,
-        "api" | "sql" | "css" | "html" | "gpu" | "cpu" | "llm" | "rag" | "cli" | "git" | "ssh" | "dns" | "tcp" | "udp" | "http" | "json" | "onnx" | "wgpu" | "egui" | "ui" | "ux" | "ai" | "ml" | "cv" | "3d" | "2d" | "os" | "win32" | "aws" | "gcp" | "ios" | "jwt" | "npm" | "tsx"
+        "api" | "sql" | "css" | "html" | "gpu" | "cpu" | "llm" | "llms" | "rag" | "cli" | "git" | "ssh" | "dns" | "tcp" | "udp" | "http" | "json" | "onnx" | "wgpu" | "egui" | "ui" | "ux" | "ai" | "ml" | "cv" | "3d" | "2d" | "os" | "win32" | "aws" | "gcp" | "ios" | "jwt" | "npm" | "tsx" | "gpt" | "csp" | "ds2" | "ds3" | "rpg" | "fps" | "vr"
     ) {
         return word.to_uppercase();
     }
@@ -239,13 +239,19 @@ fn is_stopword(w: &str) -> bool {
             | "when" | "where" | "which" | "while" | "how" | "why" | "can" | "could" | "would" | "should"
             | "help" | "question" | "request" | "issue" | "error" | "fix" | "fixing" | "new" | "chat"
             | "conversation" | "untitled" | "using" | "make" | "create" | "build" | "guide" | "tips"
-            | "ideas" | "explanation" | "explain" | "summary" | "overview" | "review" | "check" | "setup"
-            | "comparison" | "best" | "way" | "ways" | "get" | "getting" | "use" | "not" | "are" | "was"
-            | "were" | "have" | "has" | "had" | "does" | "did" | "will" | "out" | "off" | "over" | "under"
+            | "ideas" | "explanation" | "explain" | "explained" | "summary" | "overview" | "review" | "check" | "setup"
+            | "comparison" | "compare" | "best" | "good" | "better" | "way" | "ways" | "get" | "getting" | "use"
+            | "not" | "are" | "was" | "were" | "have" | "has" | "had" | "does" | "did" | "will" | "out" | "off"
+            | "over" | "under" | "difference" | "meaning" | "list" | "info" | "details" | "simple" | "quick"
+            | "need" | "want" | "find" | "work" | "working" | "problem" | "problems" | "update" | "change"
             // Portuguese / Spanish common stopwords (multilingual-e5-small)
             | "para" | "com" | "sem" | "por" | "que" | "uma" | "uns" | "umas" | "dos" | "das" | "nos"
             | "nas" | "como" | "sobre" | "mais" | "muito" | "entre" | "pelo" | "pela" | "isso" | "este"
             | "esta" | "esse" | "essa" | "ajuda" | "duvida" | "dúvida" | "criar" | "fazer" | "erro"
+            | "comparar" | "comparação" | "comparacao" | "explicação" | "explicacao" | "explicar"
+            | "diferença" | "diferenca" | "melhor" | "melhores" | "qual" | "quais" | "onde" | "quando"
+            | "porque" | "pode" | "posso" | "quero" | "preciso" | "entender" | "resumo" | "dicas"
+            | "análise" | "analise" | "significado" | "traduzir" | "tradução" | "traducao" | "bom" | "boa"
             | "los" | "las" | "del" | "con" | "sin" | "pero" | "ayuda" | "hacer"
     )
 }

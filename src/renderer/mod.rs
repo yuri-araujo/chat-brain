@@ -2,6 +2,7 @@
 //! and muted editorial OKLCH palettes, cached base scene geometry, and 3D orbit camera.
 
 pub mod gpu;
+pub mod jelly;
 
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
@@ -10,7 +11,8 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::graph::Graph;
 use crate::settings::{
-    AccentPreset, BackdropStyle, BrainStructure, ColorMode, ColorPalette, MAX_PITCH, NodeStyle, Settings, ThemePreset,
+    AccentPreset, BackdropStyle, BrainStructure, ColorMode, ColorPalette, MAX_PITCH, MergeScope, NodeStyle, Settings,
+    ThemePreset,
 };
 use crate::ui::theme::{self, Palette};
 use gpu::{EdgeInstance, Globals, NodeInstance};
@@ -116,6 +118,28 @@ impl CameraProjector {
             screen: [self.cx + d.dot(self.right) * inv_depth, self.cy - d.dot(self.up) * inv_depth],
             depth,
         })
+    }
+
+    /// Projects a 3D metaball lobe `(center, radius)` softly so flying close to or inside a
+    /// cluster smoothly attenuates without popping or dividing by zero.
+    /// Returns `(screen_px, effective_depth, radius_px, near_fade)`.
+    #[inline]
+    pub fn project_lobe(&self, center: [f32; 3], radius: f32) -> Option<([f32; 2], f32, f32, f32)> {
+        let d = Vec3::from(center) - self.eye;
+        let depth = -d.dot(self.back);
+        if depth <= -radius * 0.85 {
+            return None;
+        }
+        let soft_near = (radius * 0.55).max(self.min_depth);
+        let eff_depth = depth.max(soft_near);
+        let near_fade = if depth < soft_near {
+            ((depth + radius * 0.85) / (soft_near + radius * 0.85)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let inv_depth = self.focal / eff_depth;
+        let screen = [self.cx + d.dot(self.right) * inv_depth, self.cy - d.dot(self.up) * inv_depth];
+        Some((screen, eff_depth, radius * inv_depth, near_fade))
     }
 }
 
@@ -348,7 +372,7 @@ pub struct Highlight<'a> {
 ///   pre-sorted descending edge prefix in O(visible_edges) instead of scanning all edges).
 /// - Scaled radii only multiply by `node_scale` without touching edges or colors.
 pub struct SceneCache {
-    color_key: (ColorMode, ColorPalette, ThemePreset, AccentPreset, BrainStructure),
+    color_key: (ColorMode, ColorPalette, ThemePreset, AccentPreset, BrainStructure, u32, MergeScope),
     link_share_bits: u32,
     node_scale_bits: u32,
     pub threshold: f32,
@@ -375,7 +399,15 @@ impl SceneCache {
         color_positions: &[[f32; 3]],
         settings: &Settings,
     ) -> &'a Self {
-        let color_key = (settings.color_mode, settings.color_palette, settings.theme, settings.accent, settings.structure);
+        let color_key = (
+            settings.color_mode,
+            settings.color_palette,
+            settings.theme,
+            settings.accent,
+            settings.structure,
+            settings.concept_merge_count,
+            settings.merge_scope,
+        );
         let link_bits = settings.link_share.to_bits();
         let scale_bits = settings.node_scale.to_bits();
 
@@ -534,7 +566,7 @@ pub struct Scene {
 /// during Timeline Replay. Newly born memories glide out from their strongest earlier semantic
 /// neighbor (or bloom gently outward from the structure center when seeding a new topic).
 #[inline]
-fn replay_node_motion(graph: &Graph, center: [f32; 3], i: usize, cutoff: f64, feather: f64) -> (f32, [f32; 3]) {
+pub(crate) fn replay_node_motion(graph: &Graph, center: [f32; 3], i: usize, cutoff: f64, feather: f64) -> (f32, [f32; 3]) {
     let age = cutoff - graph.nodes[i].create_time;
     if age <= 0.0 {
         return (0.0, graph.nodes[i].position);
@@ -875,7 +907,7 @@ fn edge_pulse_seed(a: u32, b: u32) -> f32 {
     (x & 0x00ff_ffff) as f32 / 16_777_216.0
 }
 
-fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+pub(crate) fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [0, 1, 2].map(|k| (f32::from(a[k]) * (1.0 - t) + f32::from(b[k]) * t).round() as u8)
 }
 

@@ -2,6 +2,7 @@
 //! fast O(degree) adjacency lookup.
 
 pub mod cluster;
+pub mod hierarchy;
 pub mod insights;
 pub mod layout;
 pub mod similarity;
@@ -13,8 +14,9 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::database::sqlite;
-use crate::settings::LayoutEngine;
+use crate::settings::{LayoutEngine, MergeScope, Settings};
 use cluster::Cluster;
+use hierarchy::ConceptHierarchy;
 use insights::BrainInsights;
 use layout::Spring;
 use similarity::ConversationVectors;
@@ -194,10 +196,19 @@ pub struct Graph {
     /// Original persisted 3D coordinates from SQLite (foundation for live structure morphing).
     pub base_positions: Vec<[f32; 3]>,
     pub edges: Vec<GraphEdge>,
-    /// Detected semantic clusters, largest first.
+    /// Active displayed semantic clusters (mirrors either `base_clusters` or the active
+    /// hierarchical concept cut depending on `Settings::merge_scope`).
     pub clusters: Vec<Cluster>,
     /// Index into `clusters` for each node.
     pub node_cluster: Vec<usize>,
+    /// Optional constituent sub-topic names merged into each displayed cluster (for tooltips).
+    pub cluster_subtopics: Vec<Vec<String>>,
+    /// Original fine-grained semantic communities detected at load time.
+    pub base_clusters: Vec<Cluster>,
+    /// Original base cluster index per node.
+    pub base_node_cluster: Vec<usize>,
+    /// Ward hierarchical concept merge tree (`1..=max_concepts`).
+    pub hierarchy: ConceptHierarchy,
     /// Map from conversation id to node index.
     id_index: HashMap<String, usize>,
     /// Adjacency list per node, sorted by similarity descending.
@@ -264,7 +275,29 @@ impl Graph {
             })
             .collect();
 
-        let (clusters, node_cluster) = cluster::detect(&nodes, &edges, &sorted_similarities);
+        let (base_clusters, base_node_cluster) = cluster::detect(&nodes, &edges, &sorted_similarities);
+
+        // Load normalized per-conversation embedding centroids for Ward hierarchical concept merging.
+        let mut conv_embeddings: Vec<Option<Vec<f32>>> = vec![None; nodes.len()];
+        if let Ok(segments) = sqlite::embedded_segments(conn) {
+            for group in segments.chunk_by(|a, b| a.conversation_id == b.conversation_id) {
+                if let Some(&idx) = id_index.get(group[0].conversation_id.as_str()) {
+                    let cv = ConversationVectors::new(group.iter().map(|s| (s.tokens, s.embedding.clone())));
+                    conv_embeddings[idx] = Some(cv.centroid().to_vec());
+                }
+            }
+        }
+        let cached_protos = hierarchy::load_cached_prototypes(conn);
+        let hierarchy = ConceptHierarchy::build(
+            &nodes,
+            &base_clusters,
+            &base_node_cluster,
+            &conv_embeddings,
+            cached_protos.as_deref(),
+        );
+        let clusters = base_clusters.clone();
+        let node_cluster = base_node_cluster.clone();
+        let cluster_subtopics = vec![Vec::new(); clusters.len()];
 
         let time_span = if nodes.is_empty() {
             (0.0, 0.0)
@@ -284,6 +317,10 @@ impl Graph {
             edges,
             clusters,
             node_cluster,
+            cluster_subtopics,
+            base_clusters,
+            base_node_cluster,
+            hierarchy,
             id_index,
             adjacency,
             replay_parent,
@@ -294,15 +331,31 @@ impl Graph {
         })
     }
 
-    /// Updates displayed node coordinates (e.g. during live brain structure morphing) and
-    /// refreshes every cluster's 3D centroid so floating badges and FocusCluster stay locked on.
-    pub fn apply_positions(&mut self, positions: &[[f32; 3]]) {
-        if positions.len() != self.nodes.len() {
-            return;
+    /// Synchronizes `self.clusters`, `self.node_cluster`, and `self.cluster_subtopics` with the
+    /// active concept-merge settings (`MergeScope::PoolsAndTopics` vs `MergeScope::PoolsOnly`).
+    pub fn sync_merge_view(&mut self, settings: &Settings) {
+        let positions: Vec<[f32; 3]> = self.nodes.iter().map(|n| n.position).collect();
+        match settings.merge_scope {
+            MergeScope::PoolsAndTopics if !self.hierarchy.is_empty() => {
+                let cut = self.hierarchy.cut(
+                    settings.concept_merge_count as usize,
+                    settings.merge_label_style,
+                    &positions,
+                );
+                self.clusters = cut.clusters;
+                self.node_cluster = cut.node_cluster;
+                self.cluster_subtopics = cut.subtopics;
+            }
+            _ => {
+                self.clusters = self.base_clusters.clone();
+                self.node_cluster = self.base_node_cluster.clone();
+                self.cluster_subtopics = vec![Vec::new(); self.clusters.len()];
+                self.refresh_cluster_centroids(&positions);
+            }
         }
-        for (node, &p) in self.nodes.iter_mut().zip(positions) {
-            node.position = p;
-        }
+    }
+
+    fn refresh_cluster_centroids(&mut self, positions: &[[f32; 3]]) {
         if self.clusters.is_empty() {
             return;
         }
@@ -324,6 +377,18 @@ impl Graph {
                 c.centroid = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
             }
         }
+    }
+
+    /// Updates displayed node coordinates (e.g. during live brain structure morphing) and
+    /// refreshes every cluster's 3D centroid so floating badges and FocusCluster stay locked on.
+    pub fn apply_positions(&mut self, positions: &[[f32; 3]]) {
+        if positions.len() != self.nodes.len() {
+            return;
+        }
+        for (node, &p) in self.nodes.iter_mut().zip(positions) {
+            node.position = p;
+        }
+        self.refresh_cluster_centroids(positions);
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {

@@ -364,6 +364,17 @@ pub struct SegmentVector {
     pub embedding: Vec<f32>,
 }
 
+/// Reads an arbitrary JSON/text metadata entry from `meta`.
+pub fn read_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0)).optional()?)
+}
+
+/// Writes an arbitrary metadata entry into `meta`.
+pub fn write_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])?;
+    Ok(())
+}
+
 /// All embedded segments, grouped by conversation in id order.
 pub fn embedded_segments(conn: &Connection) -> Result<Vec<SegmentVector>> {
     let mut stmt = conn.prepare(
