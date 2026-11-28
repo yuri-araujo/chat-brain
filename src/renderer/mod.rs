@@ -667,10 +667,6 @@ pub fn build_base_edges(
         }
     };
 
-    let any_today_edge = highlight.highlight_today.is_some_and(|(lo, hi)| {
-        graph.nodes.iter().any(|node| node.create_time >= lo && node.create_time < hi)
-    });
-
     for e in visible_slice {
         let (a, b) = (e.a as usize, e.b as usize);
         if highlight.time_window.is_some() && (!time_active(a) || !time_active(b)) {
@@ -735,8 +731,6 @@ pub fn build_base_edges(
             };
             ca = lift(ca);
             cb = lift(cb);
-        } else if any_today_edge && pulse_seed < 1.5 {
-            alpha_f *= 0.62;
         }
 
         let alpha = ((alpha_f * birth_fade).clamp(0.0, 1.0) * 255.0) as u8;
@@ -863,8 +857,6 @@ pub fn build_interactive_scene(
             t >= lo && t < hi
         })
     };
-    let any_today_lit =
-        highlight.highlight_today.is_some() && (0..n).any(|i| is_today(i) && is_lit(i));
 
     let instance = |i: usize, alpha: u8, emphasis: f32, rad_scale: f32, rgb_override: Option<[u8; 3]>| {
         let birth = replay_birth(i);
@@ -894,7 +886,7 @@ pub fn build_interactive_scene(
                 1.5
             } else if is_neighbor {
                 0.45
-            } else if cache.is_hub[i] && (has_focus || !any_today_lit) {
+            } else if cache.is_hub[i] {
                 0.25
             } else {
                 0.0
@@ -903,8 +895,6 @@ pub fn build_interactive_scene(
                 let hi = highlight_rgb(cache.colors[i], palette.is_light);
                 let bright = if palette.is_light { hi } else { blend_rgb(hi, [255, 253, 245], 0.30) };
                 (1.60, Some(bright))
-            } else if any_today_lit && !has_focus {
-                (1.0, Some(blend_rgb(cache.colors[i], palette.bg, 0.42)))
             } else {
                 (1.0, None)
             };
@@ -1466,6 +1456,8 @@ mod tests {
         assert_eq!(today_scene.nodes[5].emphasis, 1.5, "today's node c5 (t=1500) gets today beacon emphasis");
         assert!(today_scene.nodes[5].radius > cache_ref.radii[5] * 1.55);
         assert!(today_scene.nodes[0].emphasis < 0.5, "older node stays normal emphasis");
+        let c0 = cache_ref.colors[0];
+        assert_eq!(today_scene.nodes[0].color, [c0[0], c0[1], c0[2], 255], "older node color is not dimmed");
 
         // Focus hover with NO static filter: non-neighbor dimmed nodes get emphasis == -1.0
         // (smoothly animated by `dim_blend`) and `focus_edges` holds only edges touching focus.
