@@ -79,6 +79,12 @@ pub struct Settings {
     /// Show the semi-transparent top-right System Monitor (CPU / GPU / RAM / Storage) card.
     #[serde(default = "default_true")]
     pub show_telemetry: bool,
+    /// Make conversations created on the current local day glow brighter on the 3D map.
+    #[serde(default)]
+    pub highlight_today: bool,
+    /// Shift the 3D map framing aside when the left panel or conversation card is open.
+    #[serde(default)]
+    pub shift_for_panels: bool,
     /// Per-metric visibility toggles for the bottom-right Insights widget.
     #[serde(default)]
     pub insights: InsightsConfig,
@@ -152,6 +158,8 @@ impl Default for Settings {
             jelly_opacity: 1.0,
             show_stats: true,
             show_telemetry: true,
+            highlight_today: false,
+            shift_for_panels: false,
             insights: InsightsConfig::default(),
             pulses: true,
             hover_highlight_anim: true,

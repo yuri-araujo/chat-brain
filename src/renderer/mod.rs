@@ -353,6 +353,22 @@ pub fn node_radius_px_with_focal(radius: f32, depth: f32, focal: f32, pixel_rati
     (radius * focal / depth).clamp(MIN_NODE_PX * pixel_ratio, MAX_NODE_PX * pixel_ratio * node_scale.max(1.0))
 }
 
+/// Current local calendar day index (`days since 1970-01-01` in the user's local timezone).
+pub fn current_local_day(local_offset_secs: i64) -> i64 {
+    let now_utc = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    (now_utc + local_offset_secs).div_euclid(86_400)
+}
+
+/// `[start_utc, end_utc)` unix timestamp window covering the user's current local calendar day.
+pub fn today_local_window(local_offset_secs: i64) -> (f64, f64) {
+    let start_local = current_local_day(local_offset_secs) * 86_400;
+    let start_utc = (start_local - local_offset_secs) as f64;
+    (start_utc, start_utc + 86_400.0)
+}
+
 /// What to emphasize or filter; everything else dims while any filter/focus is active.
 pub struct Highlight<'a> {
     pub focus: Option<usize>,
@@ -363,6 +379,8 @@ pub struct Highlight<'a> {
     /// Organic chronological growth replay `(cutoff_unix, feather_secs)`: nodes bud smoothly into
     /// their 3D positions and filaments physically extend outward from older thoughts.
     pub replay: Option<(f64, f64)>,
+    /// Optional `[start_utc, end_utc)` window for highlighting conversations created today.
+    pub highlight_today: Option<(f64, f64)>,
 }
 
 /// Layered cache for non-hover scene attributes:
@@ -649,6 +667,10 @@ pub fn build_base_edges(
         }
     };
 
+    let any_today_edge = highlight.highlight_today.is_some_and(|(lo, hi)| {
+        graph.nodes.iter().any(|node| node.create_time >= lo && node.create_time < hi)
+    });
+
     for e in visible_slice {
         let (a, b) = (e.a as usize, e.b as usize);
         if highlight.time_window.is_some() && (!time_active(a) || !time_active(b)) {
@@ -683,7 +705,7 @@ pub fn build_base_edges(
         let strength = ((e.similarity - cache.threshold) / range).clamp(0.0, 1.0);
         let seed = edge_pulse_seed(e.a, e.b);
 
-        let (alpha_f, pulse_seed) = if has_static_filter {
+        let (mut alpha_f, pulse_seed) = if has_static_filter {
             if static_lit[a] && static_lit[b] {
                 (soft_knee((0.10 + 0.34 * strength) * brightness), seed)
             } else {
@@ -696,15 +718,34 @@ pub fn build_base_edges(
             (soft_knee(base_a * brightness), seed)
         };
 
+        let touches_today = highlight.highlight_today.is_some_and(|(lo, hi)| {
+            let ta = graph.nodes[a].create_time;
+            let tb = graph.nodes[b].create_time;
+            (ta >= lo && ta < hi) || (tb >= lo && tb < hi)
+        });
+        let mut width = 0.75 + 0.55 * strength;
+        let mut ca = cache.colors[a];
+        let mut cb = cache.colors[b];
+        if touches_today && pulse_seed < 1.5 {
+            alpha_f = (alpha_f * 1.75).clamp(0.32, 0.86);
+            width = 1.15 + 0.62 * strength;
+            let lift = |c: [u8; 3]| {
+                let hi = highlight_rgb(c, palette.is_light);
+                if palette.is_light { hi } else { blend_rgb(hi, [255, 253, 245], 0.25) }
+            };
+            ca = lift(ca);
+            cb = lift(cb);
+        } else if any_today_edge && pulse_seed < 1.5 {
+            alpha_f *= 0.62;
+        }
+
         let alpha = ((alpha_f * birth_fade).clamp(0.0, 1.0) * 255.0) as u8;
-        let ca = cache.colors[a];
-        let cb = cache.colors[b];
         edges.push(EdgeInstance {
             a: pos_a,
             b: pos_b,
             color_a: [ca[0], ca[1], ca[2], alpha],
             color_b: [cb[0], cb[1], cb[2], alpha],
-            width: 0.75 + 0.55 * strength,
+            width,
             pulse_seed,
         });
     }
@@ -816,9 +857,19 @@ pub fn build_interactive_scene(
         }
     };
 
-    let instance = |i: usize, alpha: u8, emphasis: f32| {
+    let is_today = |i: usize| -> bool {
+        highlight.highlight_today.is_some_and(|(lo, hi)| {
+            let t = graph.nodes[i].create_time;
+            t >= lo && t < hi
+        })
+    };
+    let any_today_lit =
+        highlight.highlight_today.is_some() && (0..n).any(|i| is_today(i) && is_lit(i));
+
+    let instance = |i: usize, alpha: u8, emphasis: f32, rad_scale: f32, rgb_override: Option<[u8; 3]>| {
         let birth = replay_birth(i);
-        let base_rgb = cache.colors[i];
+        let base_rgb = rgb_override.unwrap_or(cache.colors[i]);
+        let scaled_r = cache.radii[i] * rad_scale;
         if birth < 0.999 && replay_nodes.is_some() {
             // Smooth luminous emergence: scales from 0.25 -> subtle 1.32x spark overshoot -> 1.0x.
             let ease = 1.0 - (1.0 - birth).powi(3);
@@ -828,35 +879,52 @@ pub fn build_interactive_scene(
             let [r, g, b] = blend_rgb(base_rgb, hi, (spark * 0.75).clamp(0.0, 1.0));
             let a = (f32::from(alpha) * ease).round().clamp(0.0, 255.0) as u8;
             let emp = if emphasis < 0.0 { emphasis } else { emphasis.max(0.32 * spark) };
-            NodeInstance { position: node_pos(i), radius: cache.radii[i] * rad_mul, color: [r, g, b, a], emphasis: emp }
+            NodeInstance { position: node_pos(i), radius: scaled_r * rad_mul, color: [r, g, b, a], emphasis: emp }
         } else {
             let [r, g, b] = base_rgb;
-            NodeInstance { position: node_pos(i), radius: cache.radii[i], color: [r, g, b, alpha], emphasis }
+            NodeInstance { position: node_pos(i), radius: scaled_r, color: [r, g, b, alpha], emphasis }
         }
     };
 
     let mut nodes = Vec::with_capacity(n);
     for (i, &is_neighbor) in neighbor_of_focus.iter().enumerate() {
         if is_lit(i) && Some(i) != highlight.focus {
-            let emp = if is_neighbor {
+            let today = is_today(i);
+            let emp = if today {
+                1.5
+            } else if is_neighbor {
                 0.45
-            } else if cache.is_hub[i] {
+            } else if cache.is_hub[i] && (has_focus || !any_today_lit) {
                 0.25
             } else {
                 0.0
             };
-            nodes.push(instance(i, 255, emp));
+            let (rad_scale, rgb_override) = if today {
+                let hi = highlight_rgb(cache.colors[i], palette.is_light);
+                let bright = if palette.is_light { hi } else { blend_rgb(hi, [255, 253, 245], 0.30) };
+                (1.60, Some(bright))
+            } else if any_today_lit && !has_focus {
+                (1.0, Some(blend_rgb(cache.colors[i], palette.bg, 0.42)))
+            } else {
+                (1.0, None)
+            };
+            nodes.push(instance(i, 255, emp, rad_scale, rgb_override));
         }
     }
     if let Some(focus) = highlight.focus
         && time_active(focus)
     {
-        let [r, g, b] = focus_rgb;
+        let today = is_today(focus);
+        let [r, g, b] = if today && !palette.is_light {
+            blend_rgb(focus_rgb, [255, 253, 245], 0.30)
+        } else {
+            focus_rgb
+        };
         nodes.push(NodeInstance {
             position: node_pos(focus),
-            radius: cache.radii[focus] * 1.45,
+            radius: cache.radii[focus] * if today { 1.60 } else { 1.45 },
             color: [r, g, b, 255],
-            emphasis: 1.0,
+            emphasis: if today { 1.5 } else { 1.0 },
         });
     }
     let solid = nodes.len() as u32;
@@ -870,7 +938,7 @@ pub fn build_interactive_scene(
             // Focus-only dimmed nodes (`is_static_lit == true`) get `-1.0` so the shader smoothly
             // fades them in/out with `dim_blend`; static-filter-dimmed nodes keep `0.0` (always dim).
             let emp = if has_focus && is_static_lit { -1.0 } else { 0.0 };
-            nodes.push(instance(i, dim_alpha, emp));
+            nodes.push(instance(i, dim_alpha, emp, 1.0, None));
         }
     }
 
@@ -1352,8 +1420,14 @@ mod tests {
         // Static time filter with NO hover focus: filtered-out nodes MUST have emphasis == 0.0 (never -1.0!)
         // so `dim_blend = 0.0` never pops them back to 100% opaque.
         let center = Bounds::of(&positions).center;
-        let static_hl =
-            Highlight { focus: None, search: None, cluster: None, time_window: Some((1000.0, 1250.0)), replay: None };
+        let static_hl = Highlight {
+            focus: None,
+            search: None,
+            cluster: None,
+            time_window: Some((1000.0, 1250.0)),
+            replay: None,
+            highlight_today: None,
+        };
         let (base_edges, visible) = build_base_edges(&graph, cache_ref, &settings, &static_hl, center);
         assert_eq!(visible, 2); // only c0-c1 and c1-c2 are inside 1000..=1250
         assert_eq!(base_edges.len(), 2);
@@ -1364,7 +1438,14 @@ mod tests {
 
         // Replay growth mode: mid-replay shows emerging nodes smoothly interpolating toward final positions
         // while hiding unborn future nodes.
-        let replay_hl = Highlight { focus: None, search: None, cluster: None, time_window: None, replay: Some((1150.0, 100.0)) };
+        let replay_hl = Highlight {
+            focus: None,
+            search: None,
+            cluster: None,
+            time_window: None,
+            replay: Some((1150.0, 100.0)),
+            highlight_today: None,
+        };
         let (replay_edges, replay_vis) = build_base_edges(&graph, cache_ref, &settings, &replay_hl, center);
         let replay_scene = build_interactive_scene(&graph, cache_ref, &settings, &replay_hl, replay_vis, center);
         assert_eq!(replay_scene.solid, 2); // c0 (1000) and c1 (1100) have emerged; c2..c5 are unborn
@@ -1372,9 +1453,30 @@ mod tests {
         assert_eq!(replay_edges.len(), 1);
         assert!(replay_edges[0].b[0] < graph.nodes[1].position[0], "emerging edge stretches toward newly born node");
 
+        // Today highlight: nodes inside the day window glow with beacon emphasis 1.5 and 1.6x radius.
+        let today_hl = Highlight {
+            focus: None,
+            search: None,
+            cluster: None,
+            time_window: None,
+            replay: None,
+            highlight_today: Some((1450.0, 1600.0)),
+        };
+        let today_scene = build_interactive_scene(&graph, cache_ref, &settings, &today_hl, graph.edges.len(), center);
+        assert_eq!(today_scene.nodes[5].emphasis, 1.5, "today's node c5 (t=1500) gets today beacon emphasis");
+        assert!(today_scene.nodes[5].radius > cache_ref.radii[5] * 1.55);
+        assert!(today_scene.nodes[0].emphasis < 0.5, "older node stays normal emphasis");
+
         // Focus hover with NO static filter: non-neighbor dimmed nodes get emphasis == -1.0
         // (smoothly animated by `dim_blend`) and `focus_edges` holds only edges touching focus.
-        let focus_hl = Highlight { focus: Some(0), search: None, cluster: None, time_window: None, replay: None };
+        let focus_hl = Highlight {
+            focus: Some(0),
+            search: None,
+            cluster: None,
+            time_window: None,
+            replay: None,
+            highlight_today: None,
+        };
         let focus_scene = build_interactive_scene(&graph, cache_ref, &settings, &focus_hl, graph.edges.len(), center);
         assert_eq!(focus_scene.focus_edges.len(), 2); // c0-c1 and c0-c3
         assert!(focus_scene.focus_edges.iter().all(|e| e.pulse_seed >= 10.0));

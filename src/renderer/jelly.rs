@@ -1064,7 +1064,14 @@ mod tests {
         let graph = Graph::load(&conn).unwrap();
         let positions = graph.positions();
         let bounds = Bounds::of(&positions);
-        let hl_none = Highlight { focus: None, search: None, cluster: None, time_window: None, replay: None };
+        let hl_none = Highlight {
+            focus: None,
+            search: None,
+            cluster: None,
+            time_window: None,
+            replay: None,
+            highlight_today: None,
+        };
         let mut scene_cache = None;
         let mut jelly = JellyCache::default();
 
@@ -1091,7 +1098,14 @@ mod tests {
         let cache_f = SceneCache::update(&mut scene_cache, &graph, &positions, &focus_settings);
         jelly.rebuild(&graph, &positions, cache_f, &focus_settings, &hl_none, bounds);
         assert!(jelly.world.islands.is_empty(), "FocusOnly draws 0 pools when nothing is focused");
-        let hl_focus = Highlight { focus: Some(0), search: None, cluster: None, time_window: None, replay: None };
+        let hl_focus = Highlight {
+            focus: Some(0),
+            search: None,
+            cluster: None,
+            time_window: None,
+            replay: None,
+            highlight_today: None,
+        };
         jelly.rebuild(&graph, &positions, cache_f, &focus_settings, &hl_focus, bounds);
         assert!(!jelly.world.islands.is_empty(), "FocusOnly blooms pool around hovered/selected node");
 

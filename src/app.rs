@@ -693,6 +693,8 @@ struct View {
     frozen_time: f32,
     power_paused: bool,
     last_power_check: Instant,
+    /// Local calendar day index tracked so `highlight_today` refreshes cleanly across midnight.
+    last_today_day: i64,
 }
 
 /// Drives smooth outward (connect) and inward (disconnect) connection highlight trajectory waves
@@ -1462,6 +1464,11 @@ impl ApplicationHandler for App {
                         shared.settings.cluster_jelly = !shared.settings.cluster_jelly;
                         view.jelly_dirty = true;
                     }
+                    Key::Character("d" | "D") => {
+                        shared.settings.highlight_today = !shared.settings.highlight_today;
+                        view.scene_dirty = true;
+                        view.base_edges_dirty = true;
+                    }
                     Key::Character("t" | "T") => {
                         shared.settings.toggle_light_dark();
                         theme::apply_preset(&view.egui_ctx, shared.settings.theme, shared.settings.accent);
@@ -1686,6 +1693,7 @@ impl View {
             frozen_time: 0.0,
             power_paused: false,
             last_power_check: Instant::now() - POWER_CHECK_INTERVAL,
+            last_today_day: renderer::current_local_day(shared.graph.local_utc_offset_secs),
         };
         if mode == Mode::Window {
             view.set_regions(shared, vec![view.whole_region()]);
@@ -1806,7 +1814,10 @@ impl View {
     /// Physical-pixel `[left, right]` HUD panel insets for pane `i`, clamped so narrow windows
     /// still reserve enough center canvas for framing.
     fn hud_insets_px(&self, i: usize, shared: &Shared) -> [f32; 2] {
-        if self.mode == Mode::Wallpaper || i != self.active.min(self.panes.len().saturating_sub(1)) {
+        if !shared.settings.shift_for_panels
+            || self.mode == Mode::Wallpaper
+            || i != self.active.min(self.panes.len().saturating_sub(1))
+        {
             return [0.0, 0.0];
         }
         let pane = &self.panes[i];
@@ -1970,6 +1981,8 @@ impl View {
         let active_cluster = shared.explorer.active_cluster;
         let time_window = shared.explorer.time_window(&shared.graph);
         let replay = shared.explorer.replay_state(&shared.graph);
+        let highlight_today =
+            shared.settings.highlight_today.then(|| renderer::today_local_window(shared.graph.local_utc_offset_secs));
         let selected = shared.explorer.selected;
         let has_filter = search_mask.is_some() || active_cluster.is_some() || time_window.is_some();
         let is_dimmed = |i: usize| -> bool {
@@ -2000,8 +2013,19 @@ impl View {
             if dy.abs() > max_reach {
                 continue;
             }
-            let rad = if selected == Some(i) { scene.radii[i] * 1.45 } else { scene.radii[i] };
-            let reach = renderer::node_radius_px_with_focal(rad, at.depth, proj.focal, ratio, node_scale).max(min_reach);
+            let is_today = highlight_today.is_some_and(|(lo, hi)| {
+                let t = shared.graph.nodes[i].create_time;
+                t >= lo && t < hi
+            });
+            let rad = if is_today {
+                scene.radii[i] * 1.60
+            } else if selected == Some(i) {
+                scene.radii[i] * 1.45
+            } else {
+                scene.radii[i]
+            };
+            let reach = renderer::node_radius_px_with_focal(rad, at.depth, proj.focal, ratio, node_scale)
+                .max(if is_today { (8.5 * ratio).max(min_reach) } else { min_reach });
             if dx * dx + dy * dy <= reach * reach {
                 let cand = (is_dimmed(i), at.depth, i);
                 if best.is_none_or(|b| (!cand.0 && b.0) || (cand.0 == b.0 && cand.1 < b.1)) {
@@ -2105,8 +2129,10 @@ impl View {
         let backdrop_active = !perf_mode && shared.settings.backdrop.animates() && !self.power_paused;
         let pulse_active = !perf_mode && shared.settings.pulses && !self.power_paused;
         let jelly_active = !perf_mode && shared.settings.cluster_jelly && !self.power_paused;
+        let today_active = !perf_mode && shared.settings.highlight_today && !self.power_paused;
         let timeline_active = !perf_mode && shared.explorer.timeline_playing;
-        let ambient_animating = spin_active || backdrop_active || pulse_active || jelly_active || timeline_active;
+        let ambient_animating =
+            spin_active || backdrop_active || pulse_active || jelly_active || today_active || timeline_active;
 
         let anim_dt = if ambient_animating {
             let dt = self.last_anim.map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
@@ -2156,6 +2182,15 @@ impl View {
         self.scene_dirty |= focus_scene_dirty;
         if focus_moving {
             self.window.request_redraw();
+        }
+
+        if shared.settings.highlight_today {
+            let today_day = renderer::current_local_day(shared.graph.local_utc_offset_secs);
+            if today_day != self.last_today_day {
+                self.last_today_day = today_day;
+                self.scene_dirty = true;
+                self.base_edges_dirty = true;
+            }
         }
 
         self.sync_scene(shared, interactive);
@@ -2371,6 +2406,8 @@ impl View {
         if cache.is_color_blending() {
             self.window.request_redraw();
         }
+        let highlight_today =
+            shared.settings.highlight_today.then(|| renderer::today_local_window(shared.graph.local_utc_offset_secs));
         let highlight = if interactive {
             let explorer = &shared.explorer;
             Highlight {
@@ -2379,9 +2416,17 @@ impl View {
                 cluster: explorer.active_cluster,
                 time_window: explorer.time_window(&shared.graph),
                 replay: explorer.replay_state(&shared.graph),
+                highlight_today,
             }
         } else {
-            Highlight { focus: None, search: None, cluster: None, time_window: None, replay: None }
+            Highlight {
+                focus: None,
+                search: None,
+                cluster: None,
+                time_window: None,
+                replay: None,
+                highlight_today,
+            }
         };
         if need_jelly {
             self.jelly_cache.rebuild(
@@ -2540,6 +2585,14 @@ impl View {
                     self.jelly_dirty = true;
                 }
             }
+            self.window.request_redraw();
+        }
+        if ui_response.panel_shift_changed {
+            for idx in 0..self.panes.len() {
+                let fit = self.fit_camera(idx, shared);
+                self.panes[idx].fit_distance = fit.distance;
+            }
+            self.ease_hud_shift(shared);
             self.window.request_redraw();
         }
         if ui_response.merge_changed {

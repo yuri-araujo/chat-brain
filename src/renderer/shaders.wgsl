@@ -453,6 +453,7 @@ fn build_node_out(
         return out;
     }
     let radius_px = clamp(radius * globals.screen.w / clip.w, globals.params.x, globals.params.y);
+    let is_today_beacon = emphasis > 1.25;
     let is_focus_node = emphasis > 0.75;
     let is_neighbor_node = emphasis > 0.35 && emphasis <= 0.75;
     let is_focus_dimmed = emphasis < -0.5;
@@ -461,7 +462,10 @@ fn build_node_out(
     // Neighbor nodes subtly swell & brighten right as the traveling connection highlight reaches them!
     let arrival = smoothstep(0.60, 0.98, wave_front);
     let node_boost = select(1.0, 1.0 + 0.16 * arrival, is_neighbor_node);
-    let eff_radius = radius_px * node_boost;
+    var eff_radius = radius_px * node_boost;
+    if is_today_beacon {
+        eff_radius = max(eff_radius, 3.8 * globals.screen.z);
+    }
 
     var quad_scale: f32;
     if is_halo {
@@ -473,6 +477,9 @@ fn build_node_out(
             emphasis > 0.15,
         );
         quad_scale = select(base_halo, HALO * 1.45, is_focus_node);
+        if is_today_beacon {
+            quad_scale = HALO * 2.4;
+        }
     } else {
         // Tight core bounding quad (covers all 8 SDF shapes including Pulsar's 1.48x tips + AA)
         // cuts core fragment invocations by ~4x vs the full halo quad.
@@ -481,15 +488,20 @@ fn build_node_out(
 
     let offset = quad_corner(vertex) * (eff_radius * quad_scale + 2.0);
     out.clip = nudge(clip, offset);
+    if is_today_beacon {
+        // Pull today beacons gently forward in depth so dense 7k+ node clouds never occlude them,
+        // while preserving relative depth order among multiple today beacons.
+        out.clip.z = out.clip.z * 0.08;
+    }
     out.offset = offset;
-    out.fog = fog_factor(clip.w);
+    out.fog = select(fog_factor(clip.w), 0.0, is_today_beacon);
     // Only focus-dimmed nodes (`emphasis < -0.5`) animate with `dim_blend`; static-filter-dimmed
     // nodes (Topic / Search / Timeline) keep their dimmed alpha stably even when unhovering.
     var alpha = color.a;
     if is_focus_dimmed {
         alpha = mix(1.0, color.a, dim_blend);
     }
-    var rgb = fogged(color.rgb, clip.w);
+    var rgb = select(fogged(color.rgb, clip.w), color.rgb, is_today_beacon);
     if is_neighbor_node {
         // Gentle luminous arrival flash derived from the neighbor node's own hue.
         let pulse = sin(arrival * 3.14159265) * abs(globals.focus_anim.y);
@@ -524,6 +536,16 @@ fn vs_node_halo(
     return build_node_out(vertex, position, radius, color, emphasis, true);
 }
 
+fn boost_today_core(rgb: vec3<f32>, emphasis: f32, is_light: bool) -> vec3<f32> {
+    if emphasis <= 1.25 {
+        return rgb;
+    }
+    if is_light {
+        return rgb * 0.90;
+    }
+    return mix(rgb, vec3<f32>(1.0, 0.995, 0.97), 0.25);
+}
+
 @fragment
 fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
     let is_light = globals.amber_light.w > 0.5;
@@ -554,6 +576,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         if in.emphasis > 0.5 {
             rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.38 * core + 0.18 * bevel);
         }
+        rgb = boost_today_core(rgb, in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -574,7 +597,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         }
         let ring_col = select(min(in.color.rgb * 1.22, vec3<f32>(1.0)), in.color.rgb * 0.88, is_light);
         let spark_col = select(vec3<f32>(0.99, 0.98, 0.94), in.color.rgb * 0.82, is_light);
-        let rgb = mix(ring_col, spark_col, spark_cov);
+        let rgb = boost_today_core(mix(ring_col, spark_col, spark_cov), in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -602,6 +625,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         if in.emphasis > 0.5 {
             rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.22);
         }
+        rgb = boost_today_core(rgb, in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -627,6 +651,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         if in.emphasis > 0.5 {
             rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.30 * core + 0.18 * bevel);
         }
+        rgb = boost_today_core(rgb, in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -647,6 +672,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         } else {
             rgb = mix(rgb * 1.06, vec3<f32>(1.0, 0.99, 0.96), 0.82 * core);
         }
+        rgb = boost_today_core(rgb, in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -668,6 +694,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
         } else {
             rgb = rgb + vec3<f32>(0.24 * rim + 0.22 * exp(-dot(u, u) * 4.0));
         }
+        rgb = boost_today_core(rgb, in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -690,7 +717,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
             is_light,
         );
         let ring_col = select(min(in.color.rgb * 1.18, vec3<f32>(1.0)), in.color.rgb * 0.86, is_light);
-        let rgb = mix(ring_col, core_col, core_cov);
+        let rgb = boost_today_core(mix(ring_col, core_col, core_cov), in.emphasis, is_light);
         let alpha = in.color.a * coverage;
         return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
     }
@@ -718,6 +745,7 @@ fn fs_core(in: NodeOut) -> @location(0) vec4<f32> {
             rgb = mix(rgb, vec3<f32>(0.99, 0.99, 1.0), 0.24);
         }
     }
+    rgb = boost_today_core(rgb, in.emphasis, is_light);
     let alpha = in.color.a * coverage;
     return vec4<f32>(min(rgb, vec3<f32>(1.0)) * alpha, alpha);
 }
@@ -727,6 +755,45 @@ fn fs_halo(in: NodeOut) -> @location(0) vec4<f32> {
     let is_light = globals.amber_light.w > 0.5;
     let style = globals.atmosphere.w;
     let d = length(in.offset);
+
+    // Refined Today Beacon: luminous circular bloom + delicate 4-point optical diffraction spikes.
+    // Smoothly tapers to exact 0.0 inside the inscribed circle so quad corners can never appear.
+    if in.emphasis > 1.25 {
+        let beacon_scale = HALO * 2.4;
+        let quad_half = in.radius * beacon_scale;
+        if d >= quad_half {
+            discard;
+        }
+        let r_base = max(in.radius * 0.85, 1.0);
+        let span = max(quad_half - r_base * 0.6, 1.0);
+        let t = clamp((d - r_base * 0.6) / span, 0.0, 1.0);
+        let radial_fade = 1.0 - smoothstep(0.55, 1.0, t);
+        let perf_mode = globals.focus_anim.w > 0.5;
+        let pulse = select(0.92 + 0.08 * sin(globals.bg_time.w * 2.4), 1.0, perf_mode);
+
+        let inv_t = 1.0 - t;
+        let inner_bloom = exp(-t * 5.8) * 0.72;
+        let outer_bloom = exp(-t * 2.6) * 0.22 + (inv_t * inv_t * inv_t) * 0.14;
+        let corona = (inner_bloom + outer_bloom) * radial_fade;
+
+        let ax = abs(in.offset.x);
+        let ay = abs(in.offset.y);
+        let spike_len = in.radius * 3.8;
+        let spike_w = max(0.85 * globals.screen.z, in.radius * 0.14);
+        let h_spike = exp(-ay / spike_w) * exp(-ax / max(spike_len, 1.0));
+        let v_spike = exp(-ax / spike_w) * exp(-ay / max(spike_len, 1.0));
+        let spikes = (h_spike + v_spike) * select(0.62, 0.38, is_light) * radial_fade;
+
+        let base_gain = select(0.46, 0.34, is_light);
+        let glow = clamp(in.color.a * pulse * (base_gain * corona + spikes), 0.0, 1.0);
+        let hot_tint = mix(
+            in.color.rgb,
+            vec3<f32>(1.0, 0.99, 0.95),
+            clamp(inner_bloom * 0.38 + spikes * 0.40, 0.0, 0.55),
+        );
+        let final_rgb = select(hot_tint, in.color.rgb, is_light);
+        return vec4<f32>(final_rgb * glow, glow);
+    }
     let base_halo = select(
         mix(1.8, HALO, clamp((in.radius - 2.2) / 4.5, 0.0, 1.0)),
         HALO,

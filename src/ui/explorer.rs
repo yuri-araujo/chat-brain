@@ -159,6 +159,8 @@ pub struct Response {
     pub structure_changed: bool,
     /// Concept merge level, scope, or label style changed.
     pub merge_changed: bool,
+    /// Panel-framing shift preference changed.
+    pub panel_shift_changed: bool,
     /// Base 3D layout engine changed (triggers background relayout).
     pub layout_engine_changed: bool,
     /// Windows logon startup toggle changed.
@@ -179,6 +181,7 @@ impl Response {
         self.sync_changed |= other.sync_changed;
         self.structure_changed |= other.structure_changed;
         self.merge_changed |= other.merge_changed;
+        self.panel_shift_changed |= other.panel_shift_changed;
         self.layout_engine_changed |= other.layout_engine_changed;
         self.autostart_changed |= other.autostart_changed;
         self.focus = other.focus.or(self.focus);
@@ -395,6 +398,8 @@ impl Explorer {
         let before_edges = base_edge_inputs(input.settings);
         let before_node_scale = input.settings.node_scale.to_bits();
         let before_jelly = (input.settings.cluster_jelly, input.settings.jelly_filter_mode);
+        let before_today = input.settings.highlight_today;
+        let before_panel_shift = input.settings.shift_for_panels;
         let before_merge = (
             input.settings.concept_merge_count,
             input.settings.merge_label_style,
@@ -625,6 +630,13 @@ impl Explorer {
             || before_jelly != (input.settings.cluster_jelly, input.settings.jelly_filter_mode)
         {
             response.scene_changed = true;
+        }
+        if before_today != input.settings.highlight_today {
+            response.scene_changed = true;
+            response.base_edges_changed = true;
+        }
+        if before_panel_shift != input.settings.shift_for_panels {
+            response.panel_shift_changed = true;
         }
         if before_merge
             != (input.settings.concept_merge_count, input.settings.merge_label_style, input.settings.merge_scope)
@@ -879,7 +891,7 @@ impl Explorer {
                             ("1 – 5", "Spectrum · Topics · Age · Hubs · Time"),
                             ("C · G", "Color palette · Brain structure"),
                             ("S · B · T", "Node shape · Backdrop · Theme"),
-                            ("J · P", "Cluster jelly pools · Still mode"),
+                            ("J · D · P", "Jelly pools · Today · Still mode"),
                             ("Left drag", "Rotate (around selected node)"),
                             ("Q / E / Arrows", "Orbit camera by keyboard"),
                             ("Right / Mid / Shift", "Pan across space"),
@@ -1822,6 +1834,22 @@ impl Explorer {
                     response.base_edges_changed = true;
                 }
             });
+
+            let (today_lo, today_hi) = renderer::today_local_window(input.graph.local_utc_offset_secs);
+            let today_count = input
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| n.create_time >= today_lo && n.create_time < today_hi)
+                .count();
+            let today_label = if today_count > 0 {
+                format!("Highlight today ({today_count})")
+            } else {
+                "Highlight today".to_owned()
+            };
+            ui.add_space(4.0);
+            studio_toggle(ui, &today_label, &mut input.settings.highlight_today, palette)
+                .on_hover_text("Make conversations created on the current day glow brighter (D)");
         }
 
         ui.add_space(8.0);
@@ -3664,6 +3692,20 @@ impl Explorer {
                     ui.add_space(2.0);
                     studio_toggle(ui, "Titles when zoomed in", &mut settings.labels, palette);
                     studio_toggle(ui, "Floating topic badges", &mut settings.cluster_labels, palette);
+                    let (today_lo, today_hi) = renderer::today_local_window(input.graph.local_utc_offset_secs);
+                    let today_count = input
+                        .graph
+                        .nodes
+                        .iter()
+                        .filter(|n| n.create_time >= today_lo && n.create_time < today_hi)
+                        .count();
+                    let today_tip = format!(
+                        "Make conversations created today glow brighter ({today_count} today) (D)"
+                    );
+                    studio_toggle(ui, "Highlight today's chats", &mut settings.highlight_today, palette)
+                        .on_hover_text(today_tip);
+                    studio_toggle(ui, "Shift map beside panels", &mut settings.shift_for_panels, palette)
+                        .on_hover_text("Slide the 3D brain aside when the left panel or conversation card is open");
                     studio_toggle(ui, "Cluster jelly pools", &mut settings.cluster_jelly, palette)
                         .on_hover_text("Wrap concept groups in translucent organic metaball pools (J)");
                     let max_concepts = input.graph.hierarchy.max_concepts();
