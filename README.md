@@ -1,0 +1,213 @@
+<div align="center">
+
+# Chat Brain
+
+**An interactive 3D semantic map of your ChatGPT history — built in native Rust as a desktop explorer and live Windows wallpaper.**
+
+[![Rust](https://img.shields.io/badge/Rust-2024%20(1.92%2B)-orange?logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows)](https://github.com/yuri-araujo/chat-brain)
+[![Rendering](https://img.shields.io/badge/GPU-wgpu%20%2B%20egui-6e56cf)](https://wgpu.rs/)
+[![Privacy](https://img.shields.io/badge/100%25%20Local-SQLite%20%2B%20ONNX-2ea043)](#privacy)
+
+<br />
+
+![Chat Brain 3D semantic map orbiting animation](docs/media/demo.gif)
+
+*Rendered using the generic 20-conversation sample dataset included in [`conversations.json`](conversations.json).*
+
+</div>
+
+---
+
+## Overview
+
+**Chat Brain** embeds your ChatGPT conversations locally on your machine, connects semantically related threads, clusters them into topics, and renders them as a GPU-accelerated 3D constellation using **wgpu** and **egui**.
+
+- **Every node** is a conversation.
+- **Every filament** links semantically related chats by cosine similarity, filterable in real time.
+- **Run it two ways:** as a standalone desktop window or attached behind your desktop icons as a **live Windows wallpaper** with a system tray icon and global hotkey (`Ctrl+Alt+B`).
+- **No Electron, no cloud APIs, no telemetry:** one native executable, one local SQLite file, and local ONNX embeddings that only run during imports or syncs.
+
+---
+
+## Gallery
+
+| **Obsidian · 3D Spectrum · Nebula** | **Topic Islands · Prismatic · Jelly Pools** |
+| :---: | :---: |
+| ![Obsidian dark theme overview](docs/media/overview.png) | ![Topic Islands and Jelly Pools](docs/media/jelly-pools.png) |
+| **Rosé Pine · Semantic Globe · Orbital Halos** | **Paper Light · Botanical · Glass Orbs** |
+| ![Rosé Pine Semantic Globe with Orbital Halos](docs/media/globe-rosepine.png) | ![Paper light theme with Glass Orbs](docs/media/light-theme.png) |
+
+---
+
+## Features
+
+- **Local Semantic Pipeline:** Splits long chats into token-aware segments, generates 384-dim vectors locally with `intfloat/multilingual-e5-small` (quantized ONNX), links top-K nearest neighbors, and precomputes 3D layouts (`ForceAtlas2`, `Neural Web` LinLog, or `Embedding PCA`).
+- **7 Live-Morphable 3D Structures (`G`):** Smoothly morph between *Nebula*, *Anatomical Cortex*, *Semantic Globe*, *Spiral Galaxy*, *Time Helix*, *Topic Islands (Archipelago)*, and *Neural Torus*.
+- **Semantic Topics & Jelly Pools (`J`):** Automatically detects topic clusters, lets you merge/split concepts hierarchically (`1..=max`), and optionally wraps clusters in translucent GPU metaball "jelly pools".
+- **Full-Text Search & Conversation Inspector (`/` or `Ctrl+F`):** Powered by SQLite FTS5. Click any node to read its transcript, copy messages or code blocks, traverse nearest neighbors, or jump straight to `chatgpt.com/c/<id>`.
+- **Timeline & Insights:** Filter by `All / 30d / 90d / 1y`, watch a chronological **Replay** of your knowledge graph growing over time, highlight conversations from today (`D`), and view customizable stats in the Insights card.
+- **Deep Customization:** 27 curated dark & light themes, 9 accents, 7 color palettes, 5 color modes (*3D Spectrum*, *Semantic Topics*, *Conversation Age*, *Activity & Hubs*, *Time of Day*), 8 GPU node shapes, 4 backdrops, and 15 bundled/system fonts.
+- **Live Windows Wallpaper & Zero-Idle Mode (`P`):** Attaches behind desktop icons (`WorkerW`), supports multi-monitor setups (*Primary*, *Each*, *Span*, or specific monitor), pauses automatically for fullscreen apps/games and on battery power, and includes one-key **Still / Performance Mode (`P`)** for zero idle GPU usage.
+- **Live Browser Auto-Sync (Optional):** Companion WebExtension in [`extension/`](extension/) passively captures new/edited chats from `chatgpt.com` into your local map over `127.0.0.1:47832`.
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Windows 10 / 11** with a DirectX 12 / Vulkan-capable GPU (standalone window mode also builds on other platforms; live wallpaper and system tray are Windows-only)
+- **Rust 1.92+** ([install via rustup](https://rustup.rs/))
+
+### 1. Clone and download the local embedding model
+
+Model weights are not checked into git. Download the quantized `multilingual-e5-small` ONNX model and tokenizer into `assets/models/multilingual-e5-small/`:
+
+**PowerShell (Windows):**
+```powershell
+git clone https://github.com/yuri-araujo/chat-brain.git
+cd chat-brain
+
+New-Item -ItemType Directory -Force -Path assets\models\multilingual-e5-small | Out-Null
+Invoke-WebRequest -Uri "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx" -OutFile "assets\models\multilingual-e5-small\model.onnx"
+Invoke-WebRequest -Uri "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json" -OutFile "assets\models\multilingual-e5-small\tokenizer.json"
+```
+
+<details>
+<summary>Alternative: curl</summary>
+
+```bash
+mkdir -p assets/models/multilingual-e5-small
+curl -L "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx" -o assets/models/multilingual-e5-small/model.onnx
+curl -L "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json" -o assets/models/multilingual-e5-small/tokenizer.json
+```
+
+</details>
+
+### 2. Build the release binary
+
+```powershell
+cargo build --release
+```
+
+### 3. Try it immediately with the included sample data
+
+The repository includes a generic 20-conversation [`conversations.json`](conversations.json) covering four topics (*sourdough baking*, *marine biology*, *ancient architecture*, and *distributed systems*) so you can preview the app right away without exporting anything:
+
+```powershell
+.\target\release\chat-brain.exe --db data\sample.db import .\conversations.json
+.\target\release\chat-brain.exe --db data\sample.db
+```
+
+### 4. Import your own ChatGPT history
+
+1. In ChatGPT, go to **Settings → Data controls → Export data** and download the `.zip` archive from your email.
+2. Extract it and pass either `conversations.json` or the entire extracted export folder to `chat-brain import`:
+   ```powershell
+   .\target\release\chat-brain.exe import path\to\chatgpt-export
+   ```
+   > Imports are **incremental**: unchanged conversations are skipped automatically using BLAKE3 content hashes, and existing 3D coordinates are preserved. You can also **drag and drop** a new `conversations.json` or export folder directly onto the running window.
+3. Launch the explorer window:
+   ```powershell
+   .\target\release\chat-brain.exe
+   ```
+
+---
+
+## Live Desktop Wallpaper Mode (Windows)
+
+Launch Chat Brain directly behind your desktop icons:
+
+```powershell
+.\target\release\chat-brain.exe wallpaper
+```
+
+- **Toggle interactive mode:** Press **`Ctrl+Alt+B`** (falls back to `Ctrl+Alt+Shift+B` if taken) or left-click the **Chat Brain system tray icon** to open search, panels, and settings.
+- **Close vs. Quit:** Closing the Explorer window (`×`) returns cleanly to your desktop wallpaper without exiting. To exit completely, right-click the tray icon and choose **Quit Chat Brain**.
+- **Auto-start with Windows:** Right-click the tray icon → **Start Wallpaper with Windows** (or toggle it under **Settings → Wallpaper**). This registers `chat-brain.exe wallpaper` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` — release builds use the Windows GUI subsystem so boot launches have zero console flash.
+- **Switch from window mode:** If you opened a standalone window, right-click the tray icon → **Run as Desktop Wallpaper**.
+
+---
+
+## Companion Browser Extension (Live Auto-Sync)
+
+Instead of manually re-exporting from ChatGPT, you can install the zero-build companion extension in [`extension/`](extension/) (supports **Firefox Nightly / 128+** and **Brave / Chrome / Edge**):
+
+1. Open Chat Brain → **Settings → Browser Sync**, verify the local sync server (`127.0.0.1:47832`) is enabled, and click **Copy token**.
+2. Load the [`extension/`](extension/) folder in your browser (see [`extension/README.md`](extension/README.md) for exact Firefox Nightly and Chromium steps).
+3. Click the **Chat Brain Sync** toolbar icon, paste your token, and click **Save & test**.
+
+New and edited conversations on `chatgpt.com` sync automatically in the background (with an offline queue when Chat Brain isn't running), or on demand via **Refresh chats**.
+
+---
+
+## CLI Reference
+
+```text
+chat-brain [--db <file>] [--model <dir>] [wallpaper | relayout | import <conversations.json | export-dir>]
+```
+
+| Command / Flag | Description |
+| :--- | :--- |
+| *(no command)* | Open the standalone 3D explorer window |
+| `wallpaper` | Run as a live Windows desktop wallpaper with system tray icon |
+| `import <path>` | Parse a `conversations.json` file or export directory, embed new/changed segments, and update the 3D graph |
+| `relayout` | Recompute the base 3D coordinates from stored embeddings (no model required) |
+| `--db <file>` | Use a custom SQLite database path (default: `data/conversations.db`) |
+| `--model <dir>` | Use a custom ONNX model directory (default: `assets/models/multilingual-e5-small`) |
+
+For local development with automatic rebuild & restart on `.rs` edits (WGSL shaders hot-reload live without restarting), run `.\watch` (wallpaper mode) or `.\watch window`.
+
+---
+
+## Keyboard & Mouse Controls
+
+| Input | Action |
+| :--- | :--- |
+| **Left drag** | Orbit camera (pivots around the selected node if one is focused) |
+| **Right / Middle / Shift + drag** | Pan across 3D space |
+| **Scroll wheel** or **`+` / `-`** | Zoom in / out |
+| **`Q` / `E`** or **Arrow keys** | Orbit camera via keyboard |
+| **`/`** or **`Ctrl+F`** | Focus full-text search |
+| **`F`** or **`Home`** | Center and fit entire graph |
+| **`R`** | Reset camera angle |
+| **`1` – `5`** | Color mode: *3D Spectrum · Semantic Topics · Age · Activity & Hubs · Time of Day* |
+| **`C`** | Cycle color palette |
+| **`G`** | Morph to next 3D brain structure |
+| **`S`** / **`B`** / **`T`** | Cycle node shape · backdrop · toggle light/dark theme |
+| **`J`** | Toggle Cluster Jelly Pools |
+| **`D`** | Toggle Highlight Today |
+| **`P`** | Toggle Still / Performance Mode (zero idle GPU usage) |
+| **`Esc`** | Close help popover, clear search/selection, or hide panel |
+| **`Ctrl+Alt+B`** *(global)* | Toggle interactive Explorer in Windows wallpaper mode |
+
+---
+
+## Architecture
+
+```text
+ChatGPT Export / Browser Extension (127.0.0.1:47832)
+        │
+        ▼
+  src/importer/   ── Parse JSON · Token-aware chunking · ONNX Runtime (multilingual-e5-small)
+        │
+        ▼
+  src/graph/      ── Top-K cosine similarity · 3D layout · Topic clustering · Ward hierarchy
+        │
+        ▼
+  src/database/   ── Single local SQLite DB (conversations, messages, FTS5, segments, edges)
+        │
+        ▼
+  src/renderer/   ── Batched wgpu 29 WGSL pipelines (backdrop, jelly pools, edges, sparks, halos)
+  src/ui/         ── Smoked-glass egui 0.35 interface (27 themes, 15 fonts, Insights & System HUD)
+  src/wallpaper/  ── Win32 WorkerW desktop host, system tray icon, global hotkey, Startup registry
+```
+
+---
+
+## Privacy
+
+- All conversations, message text, FTS5 indexes, and embeddings stay in a single local SQLite file (`data/conversations.db`, gitignored by default).
+- Embedding inference runs **100% locally** via ONNX Runtime — no API keys and no network requests (aside from manually downloading the open-source model weights during setup).
+- The optional browser sync listener binds strictly to loopback (`127.0.0.1`), validates browser-extension origins, and requires a randomly generated per-install bearer token checked in constant time.
