@@ -75,6 +75,15 @@ pub fn import(conn: &mut Connection, path: &Path) -> Result<ImportStats> {
     import_with_progress(conn, path, |_, _, _| {})
 }
 
+/// Imports the bundled first-run sample dataset and marks it as replaceable on the user's first real import.
+pub fn import_sample_seed(conn: &mut Connection, path: &Path) -> Result<ImportStats> {
+    let stats = import_with_progress(conn, path, |_, _, _| {})?;
+    if stats.inserted + stats.updated > 0 {
+        sqlite::set_sample_seed(conn, true)?;
+    }
+    Ok(stats)
+}
+
 /// Same as [`import`], reporting `(file_index_1based, total_files, file_name)` as each file is parsed.
 pub fn import_with_progress(
     conn: &mut Connection,
@@ -84,6 +93,7 @@ pub fn import_with_progress(
     let files = collect_export_files(path)?;
     let total = files.len();
     let tx = conn.transaction()?;
+    let mut clear_sample = sqlite::is_sample_seed(&tx)?;
     let mut stats = ImportStats { files: total, ..Default::default() };
 
     for (idx, file_path) in files.iter().enumerate() {
@@ -94,6 +104,10 @@ pub fn import_with_progress(
             if conversation.messages.is_empty() {
                 stats.empty += 1;
                 return Ok(());
+            }
+            if clear_sample {
+                sqlite::clear_conversations(&tx)?;
+                clear_sample = false;
             }
             let hash = content_hash(&conversation);
             match sqlite::upsert_conversation(&tx, &conversation, hash.as_bytes())? {
@@ -116,12 +130,17 @@ pub fn import_with_progress(
 /// Returns `(ImportStats, changed_conversation_ids)`.
 pub fn upsert_conversations(conn: &mut Connection, conversations: &[Conversation]) -> Result<(ImportStats, Vec<String>)> {
     let tx = conn.transaction()?;
+    let mut clear_sample = sqlite::is_sample_seed(&tx)?;
     let mut stats = ImportStats::default();
     let mut changed_ids = Vec::new();
     for conversation in conversations {
         if conversation.messages.is_empty() {
             stats.empty += 1;
             continue;
+        }
+        if clear_sample {
+            sqlite::clear_conversations(&tx)?;
+            clear_sample = false;
         }
         let hash = content_hash(conversation);
         match sqlite::upsert_conversation(&tx, conversation, hash.as_bytes())? {
@@ -269,6 +288,42 @@ mod tests {
         let err = collect_export_files(&dir).unwrap_err();
         assert!(err.to_string().contains("conversations-NNN.json"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_seed_is_replaced_on_first_real_import_preserving_settings() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("chat_brain_sample_replace_{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let sample_file = dir.join("sample.json");
+        let real_file = dir.join("real.json");
+        fs::write(&sample_file, sample_entry("sample-1", "Sample Chat", "sourdough starter")).unwrap();
+        fs::write(&real_file, sample_entry("real-1", "My Real Chat", "actual user notes")).unwrap();
+
+        let db_path = dir.join("test.db");
+        let mut conn = sqlite::open(&db_path).unwrap();
+        sqlite::set_ui_setting(&conn, "settings", r#"{"theme":"RosePine"}"#).unwrap();
+
+        let seeded = import_sample_seed(&mut conn, &sample_file).unwrap();
+        assert_eq!(seeded.inserted, 1);
+        assert!(sqlite::is_sample_seed(&conn).unwrap());
+        assert_eq!(sqlite::conversation_count(&conn).unwrap(), 1);
+
+        // First real import replaces sample chats and clears sample_seed while keeping UI settings.
+        let imported = import(&mut conn, &real_file).unwrap();
+        assert_eq!(imported.inserted, 1);
+        assert!(!sqlite::is_sample_seed(&conn).unwrap());
+        assert_eq!(sqlite::conversation_count(&conn).unwrap(), 1);
+        assert_eq!(sqlite::ui_setting(&conn, "settings").unwrap().as_deref(), Some(r#"{"theme":"RosePine"}"#));
+        let hits = sqlite::search_conversations(&conn, "sourdough", 10).unwrap();
+        assert!(hits.is_empty());
+        let real_hits = sqlite::search_conversations(&conn, "actual user", 10).unwrap();
+        assert_eq!(real_hits.len(), 1);
+        assert_eq!(real_hits[0].conversation_id, "real-1");
+
+        drop(conn);
         let _ = fs::remove_dir_all(&dir);
     }
 }

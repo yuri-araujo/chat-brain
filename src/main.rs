@@ -18,6 +18,7 @@ use anyhow::{Result, bail};
 
 const DB_REL: &str = "data/conversations.db";
 const MODEL_REL: &str = "assets/models/multilingual-e5-small";
+const SAMPLE_REL: &str = "conversations.json";
 
 /// Resolves a project-relative path from CWD first, then near the executable (so shortcuts
 /// and Windows Startup launch with the right database and model even when CWD is System32).
@@ -53,7 +54,7 @@ fn usage() -> &'static str {
 
 fn main() -> Result<()> {
     #[cfg(all(windows, not(debug_assertions)))]
-    {
+    let attached_console = {
         // Release builds use the Windows GUI subsystem so boot-time wallpaper launches have zero
         // console window flash; attach to a parent terminal only when invoked with CLI commands.
         let wants_console = std::env::args()
@@ -61,12 +62,41 @@ fn main() -> Result<()> {
             .any(|a| matches!(a.as_str(), "-h" | "--help" | "import" | "relayout"));
         if wants_console {
             unsafe {
-                let _ = windows::Win32::System::Console::AttachConsole(
+                windows::Win32::System::Console::AttachConsole(
                     windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
-                );
+                )
+                .is_ok()
             }
+        } else {
+            false
         }
+    };
+
+    let res = run();
+
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let Err(ref err) = res
+        && !attached_console
+    {
+        show_windows_error(&format!("{err:#}"));
     }
+
+    res
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn show_windows_error(message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::PCWSTR;
+
+    let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "Chat Brain".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONERROR);
+    }
+}
+
+fn run() -> Result<()> {
 
     let mut raw = std::env::args().skip(1);
     let mut db_override: Option<PathBuf> = None;
@@ -160,6 +190,17 @@ fn main() -> Result<()> {
             println!("graph: {} nodes, {} candidate edges, {} placed", stats.nodes, stats.edges, stats.placed);
         }
         Action::Run { wallpaper } => {
+            // First-run portable experience: if the database is empty and the bundled sample
+            // `conversations.json` sits alongside the executable, seed it automatically so double-
+            // clicking opens a working 3D map right away (replaced automatically on first real import).
+            if database::sqlite::conversation_count(&db)? == 0 {
+                let sample = resolve_asset(SAMPLE_REL, Path::is_file);
+                if sample.is_file() {
+                    importer::import_sample_seed(&mut db, &sample)?;
+                    importer::embed_pending(&mut db, &model_dir, |_, _| {})?;
+                    let _ = graph::rebuild(&mut db)?;
+                }
+            }
             // A layout from an older version (2D) or an interrupted import is rebuilt
             // from the stored embeddings; this needs no model and takes seconds.
             if database::sqlite::graph_is_stale(&db)? {

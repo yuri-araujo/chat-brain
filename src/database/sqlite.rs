@@ -578,6 +578,41 @@ pub fn conversation_count(conn: &Connection) -> Result<usize> {
     Ok(count.max(0) as usize)
 }
 
+const SAMPLE_SEED_KEY: &str = "sample_seed";
+
+/// True when the database currently contains only the bundled first-run sample dataset.
+pub fn is_sample_seed(conn: &Connection) -> Result<bool> {
+    let flag: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [SAMPLE_SEED_KEY], |row| row.get(0))
+        .optional()?;
+    Ok(flag.as_deref() == Some("1"))
+}
+
+/// Marks or clears whether the database contains only the bundled first-run sample dataset.
+pub fn set_sample_seed(conn: &Connection, is_sample: bool) -> Result<()> {
+    if is_sample {
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, '1')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [SAMPLE_SEED_KEY],
+        )?;
+    } else {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [SAMPLE_SEED_KEY])?;
+    }
+    Ok(())
+}
+
+/// Removes all conversations, messages, segments, and graph edges while preserving UI settings.
+pub fn clear_conversations(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM edges", [])?;
+    conn.execute("DELETE FROM segments", [])?;
+    conn.execute("DELETE FROM messages", [])?;
+    conn.execute("DELETE FROM messages_fts", [])?;
+    conn.execute("DELETE FROM conversations", [])?;
+    conn.execute("DELETE FROM meta WHERE key IN (?1, 'graph_stale')", [SAMPLE_SEED_KEY])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

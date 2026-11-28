@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (e.g. v0.1.0; leave blank to use Cargo.toml version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows Portable Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release version & tag
+        id: version
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.tag }}"
+          if (-not $raw -and "${{ github.ref_type }}" -eq "tag") {
+            $raw = "${{ github.ref_name }}"
+          }
+          if (-not $raw) {
+            $toml = Get-Content Cargo.toml -Raw
+            if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $raw = "v$($Matches[1])"
+            } else {
+              throw "Could not read version from Cargo.toml"
+            }
+          }
+          if (-not $raw.StartsWith("v")) { $raw = "v$raw" }
+          $ver = $raw.TrimStart("v")
+          echo "tag=$raw" >> $env:GITHUB_OUTPUT
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Run Clippy & unit tests
+        shell: pwsh
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Cache local ONNX embedding model
+        uses: actions/cache@v4
+        with:
+          path: assets/models/multilingual-e5-small
+          key: multilingual-e5-small-int8-v1
+
+      - name: Package all-in-one portable Windows release
+        shell: pwsh
+        run: |
+          .\scripts\package-release.ps1 -Version "${{ steps.version.outputs.version }}" -OutputDir dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Chat Brain ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ### All-in-One Portable Windows Release (`x86_64`)
+
+            Everything needed to run Chat Brain offline is included in the zip — **no Rust toolchain, no terminal, and no manual model downloads required**:
+            - `chat-brain.exe` + `DirectML.dll`
+            - Local ONNX embedding model (`intfloat/multilingual-e5-small`) & all 15 bundled fonts
+            - Generic 20-conversation sample map (auto-loaded on first launch, automatically replaced when you drop your own ChatGPT export)
+            - `Start Wallpaper.cmd` shortcut & optional companion browser extension (`extension/`)
+
+            #### Quick Start
+            1. Download and unzip `chat-brain-${{ steps.version.outputs.tag }}-windows-x86_64.zip`.
+            2. Double-click **`chat-brain.exe`** (explorer window) or **`Start Wallpaper.cmd`** (live desktop wallpaper).
+            3. Drag and drop your ChatGPT `conversations.json` (or extracted export folder) onto the window to replace the sample map with your own history.
+          files: |
+            dist/chat-brain-${{ steps.version.outputs.tag }}-windows-x86_64.zip
+            dist/SHA256SUMS.txt

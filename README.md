@@ -4,8 +4,9 @@
 
 **An interactive 3D semantic map of your ChatGPT history — built in native Rust as a desktop explorer and live Windows wallpaper.**
 
+[![Release](https://img.shields.io/github/v/release/yuri-araujo/chat-brain?label=Download&color=2ea043)](https://github.com/yuri-araujo/chat-brain/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-2024%20(1.92%2B)-orange?logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows)](https://github.com/yuri-araujo/chat-brain)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows)](https://github.com/yuri-araujo/chat-brain/releases/latest)
 [![Rendering](https://img.shields.io/badge/GPU-wgpu%20%2B%20egui-6e56cf)](https://wgpu.rs/)
 [![Privacy](https://img.shields.io/badge/100%25%20Local-SQLite%20%2B%20ONNX-2ea043)](#privacy)
 
@@ -55,12 +56,33 @@
 
 ## Quick Start
 
-### Prerequisites
+### Option 1: Portable Windows Release (Recommended — Zero Setup)
+
+Download the all-in-one portable zip from **[GitHub Releases](https://github.com/yuri-araujo/chat-brain/releases/latest)** (`chat-brain-vX.Y.Z-windows-x86_64.zip`). It already bundles `chat-brain.exe`, `DirectML.dll`, all 15 fonts, the local `multilingual-e5-small` ONNX embedding model, the companion browser extension, and the 20-chat sample dataset — **no Rust, no terminal, and no extra downloads required**.
+
+1. **Unzip** the archive anywhere (e.g. `C:\Apps\chat-brain\`).
+2. **Launch:**
+   - Double-click **`chat-brain.exe`** to open the standalone 3D explorer, **or**
+   - Double-click **`Start Wallpaper.cmd`** to run directly as your live Windows desktop wallpaper.
+   - On first launch, Chat Brain automatically loads the bundled 20-conversation sample map so you can explore right away.
+3. **Load your own ChatGPT history:**
+   - In ChatGPT, go to **Settings → Data controls → Export data**, download the `.zip` from your email, and extract it.
+   - **Drag and drop** `conversations.json` (or the whole extracted export folder) directly onto the Chat Brain window.
+   - Your real conversations automatically replace the 20 sample chats while keeping any visual settings you already customized. Future drops or browser syncs are incremental (unchanged chats are skipped via BLAKE3 hashes).
+
+---
+
+### Option 2: Build from Source
+
+<details>
+<summary>Expand build-from-source instructions (Rust 1.92+)</summary>
+
+#### Prerequisites
 
 - **Windows 10 / 11** with a DirectX 12 / Vulkan-capable GPU (standalone window mode also builds on other platforms; live wallpaper and system tray are Windows-only)
 - **Rust 1.92+** ([install via rustup](https://rustup.rs/))
 
-### 1. Clone and download the local embedding model
+#### 1. Clone and download the local embedding model
 
 Model weights are not checked into git. Download the quantized `multilingual-e5-small` ONNX model and tokenizer into `assets/models/multilingual-e5-small/`:
 
@@ -74,44 +96,37 @@ Invoke-WebRequest -Uri "https://huggingface.co/Xenova/multilingual-e5-small/reso
 Invoke-WebRequest -Uri "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json" -OutFile "assets\models\multilingual-e5-small\tokenizer.json"
 ```
 
-<details>
-<summary>Alternative: curl</summary>
-
+**curl:**
 ```bash
 mkdir -p assets/models/multilingual-e5-small
 curl -L "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx" -o assets/models/multilingual-e5-small/model.onnx
 curl -L "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json" -o assets/models/multilingual-e5-small/tokenizer.json
 ```
 
-</details>
-
-### 2. Build the release binary
+#### 2. Build and run
 
 ```powershell
 cargo build --release
+
+# Opens right away with the bundled 20-conversation sample map on first run:
+.\target\release\chat-brain.exe
+
+# Or import your own ChatGPT export via CLI:
+.\target\release\chat-brain.exe import path\to\chatgpt-export
 ```
 
-### 3. Try it immediately with the included sample data
-
-The repository includes a generic 20-conversation [`conversations.json`](conversations.json) covering four topics (*sourdough baking*, *marine biology*, *ancient architecture*, and *distributed systems*) so you can preview the app right away without exporting anything:
+#### 3. Package a local portable zip or cut a GitHub Release
 
 ```powershell
-.\target\release\chat-brain.exe --db data\sample.db import .\conversations.json
-.\target\release\chat-brain.exe --db data\sample.db
+# Build a local all-in-one zip in dist/:
+.\scripts\package-release.ps1
+
+# Cut an automated GitHub Release via GitHub Actions:
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
-### 4. Import your own ChatGPT history
-
-1. In ChatGPT, go to **Settings → Data controls → Export data** and download the `.zip` archive from your email.
-2. Extract it and pass either `conversations.json` or the entire extracted export folder to `chat-brain import`:
-   ```powershell
-   .\target\release\chat-brain.exe import path\to\chatgpt-export
-   ```
-   > Imports are **incremental**: unchanged conversations are skipped automatically using BLAKE3 content hashes, and existing 3D coordinates are preserved. You can also **drag and drop** a new `conversations.json` or export folder directly onto the running window.
-3. Launch the explorer window:
-   ```powershell
-   .\target\release\chat-brain.exe
-   ```
+</details>
 
 ---
 
