@@ -937,7 +937,9 @@ mod tests {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
-        let mut config = surface.get_default_config(&adapter, 256, 256).unwrap();
+        let Some(mut config) = surface.get_default_config(&adapter, 256, 256) else {
+            return;
+        };
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
 
@@ -971,6 +973,8 @@ mod tests {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame.present();
             }
+            // Headless CI runners without a physical monitor can legitimately return Occluded/Timeout.
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {}
             other => panic!("unexpected surface state after resume: {other:?}"),
         }
         let _ = device.poll(wgpu::PollType::wait_indefinitely());

@@ -94,6 +94,9 @@ Copy-Item (Join-Path $repoRoot "conversations.json") -Destination $stageApp
 if (Test-Path (Join-Path $repoRoot "README.md")) {
     Copy-Item (Join-Path $repoRoot "README.md") -Destination $stageApp
 }
+if (Test-Path (Join-Path $repoRoot "LICENSE")) {
+    Copy-Item (Join-Path $repoRoot "LICENSE") -Destination $stageApp
+}
 
 # Assets: icon, bundled fonts, and local ONNX embedding model.
 $stageAssets = Join-Path $stageApp "assets"
