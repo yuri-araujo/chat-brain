@@ -6,11 +6,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(1500);
+const PRIME_DELAY: Duration = Duration::from_millis(550);
 const STORAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default)]
@@ -35,10 +35,14 @@ pub struct TelemetrySnapshot {
     pub exe_bytes: u64,
 }
 
+struct Control {
+    active: bool,
+    stop: bool,
+}
+
 pub struct TelemetryMonitor {
     snapshot: Arc<Mutex<TelemetrySnapshot>>,
-    active: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    control: Arc<(Mutex<Control>, Condvar)>,
 }
 
 impl TelemetryMonitor {
@@ -46,22 +50,26 @@ impl TelemetryMonitor {
         let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
         let initial = TelemetrySnapshot { cpu_cores: cores, ..TelemetrySnapshot::default() };
         let snapshot = Arc::new(Mutex::new(initial));
-        let active = Arc::new(AtomicBool::new(true));
-        let stop = Arc::new(AtomicBool::new(false));
+        // Start parked until an interactive frame explicitly activates the System Monitor HUD.
+        let control = Arc::new((Mutex::new(Control { active: false, stop: false }), Condvar::new()));
 
         let snap_bg = snapshot.clone();
-        let active_bg = active.clone();
-        let stop_bg = stop.clone();
+        let control_bg = control.clone();
 
         let _ = std::thread::Builder::new().name("chat-brain-telemetry".into()).spawn(move || {
-            run_loop(db_path, model_dir, snap_bg, active_bg, stop_bg, wake);
+            run_loop(db_path, model_dir, snap_bg, control_bg, wake);
         });
 
-        Self { snapshot, active, stop }
+        Self { snapshot, control }
     }
 
     pub fn set_active(&self, active: bool) {
-        self.active.store(active, Ordering::Relaxed);
+        let (lock, cv) = &*self.control;
+        let mut ctrl = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if ctrl.active != active {
+            ctrl.active = active;
+            cv.notify_all();
+        }
     }
 
     pub fn set_gpu_name(&self, name: String) {
@@ -77,7 +85,10 @@ impl TelemetryMonitor {
 
 impl Drop for TelemetryMonitor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let (lock, cv) = &*self.control;
+        let mut ctrl = lock.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.stop = true;
+        cv.notify_all();
     }
 }
 
@@ -85,27 +96,50 @@ fn run_loop(
     db_path: PathBuf,
     model_dir: PathBuf,
     snapshot: Arc<Mutex<TelemetrySnapshot>>,
-    active: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    control: Arc<(Mutex<Control>, Condvar)>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let mut sampler = PlatformSampler::new();
+    let (lock, cv) = &*control;
+    let mut sampler: Option<PlatformSampler> = None;
     let mut last_storage_scan: Option<Instant> = None;
     let mut cached_storage = StorageStats::default();
 
-    // Prime baseline counters immediately, wait briefly for a valid first delta.
-    sampler.prime();
-    std::thread::sleep(Duration::from_millis(550));
-
-    while !stop.load(Ordering::Relaxed) {
-        if active.load(Ordering::Relaxed) {
-            let need_storage = last_storage_scan.is_none_or(|t| t.elapsed() >= STORAGE_REFRESH_INTERVAL);
-            if need_storage {
-                cached_storage = measure_storage(&db_path, &model_dir);
-                last_storage_scan = Some(Instant::now());
+    loop {
+        {
+            let mut ctrl = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !ctrl.active && !ctrl.stop {
+                // Drop the PDH query handle while parked so idle / fullscreen-suspended /
+                // Performance Mode holds zero performance-counter handles and zero wakeups.
+                sampler = None;
+                ctrl = cv.wait(ctrl).unwrap_or_else(|e| e.into_inner());
             }
+            if ctrl.stop {
+                break;
+            }
+        }
 
-            let sample = sampler.sample();
+        if sampler.is_none() {
+            let mut s = PlatformSampler::new();
+            s.prime();
+            sampler = Some(s);
+            let ctrl = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (ctrl, _) = cv.wait_timeout(ctrl, PRIME_DELAY).unwrap_or_else(|e| e.into_inner());
+            if ctrl.stop {
+                break;
+            }
+            if !ctrl.active {
+                continue;
+            }
+        }
+
+        let need_storage = last_storage_scan.is_none_or(|t| t.elapsed() >= STORAGE_REFRESH_INTERVAL);
+        if need_storage {
+            cached_storage = measure_storage(&db_path, &model_dir);
+            last_storage_scan = Some(Instant::now());
+        }
+
+        if let Some(s) = sampler.as_mut() {
+            let sample = s.sample();
             {
                 let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
                 guard.ready = true;
@@ -128,12 +162,10 @@ fn run_loop(
             wake();
         }
 
-        // Sleep in small slices so Drop exits promptly without waiting 1.5s.
-        let mut slept = Duration::ZERO;
-        while slept < SAMPLE_INTERVAL && !stop.load(Ordering::Relaxed) {
-            let step = Duration::from_millis(250).min(SAMPLE_INTERVAL - slept);
-            std::thread::sleep(step);
-            slept += step;
+        let ctrl = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (ctrl, _) = cv.wait_timeout(ctrl, SAMPLE_INTERVAL).unwrap_or_else(|e| e.into_inner());
+        if ctrl.stop {
+            break;
         }
     }
 }

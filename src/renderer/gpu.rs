@@ -15,13 +15,14 @@ use winit::window::Window;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 pub struct Gpu {
-    instance: wgpu::Instance,
-    pub surface: wgpu::Surface<'static>,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    pub config: wgpu::SurfaceConfiguration,
     /// Lets near nodes hide what lies behind them; sized like the surface.
+    /// Dropped before `surface`, `queue`, `device`, and `instance` for clean DX12 teardown.
     pub depth: wgpu::TextureView,
+    pub surface: wgpu::Surface<'static>,
+    pub queue: wgpu::Queue,
+    pub device: wgpu::Device,
+    instance: wgpu::Instance,
+    pub config: wgpu::SurfaceConfiguration,
     /// Human-readable GPU adapter name reported by wgpu.
     pub adapter_name: String,
 }
@@ -73,7 +74,13 @@ impl Gpu {
         check_size(&device, config.width, config.height)?;
         surface.configure(&device, &config);
         let depth = depth_view(&device, config.width, config.height);
-        Ok(Self { instance, surface, device, queue, config, depth, adapter_name })
+        Ok(Self { depth, surface, queue, device, instance, config, adapter_name })
+    }
+
+    /// Waits until all submitted GPU work has finished (called before full View/DX12 teardown).
+    #[cfg(windows)]
+    pub fn wait_idle(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<bool> {
@@ -828,5 +835,144 @@ mod tests {
         let rim = (12..32).map(|x| px(x, 32)[1]).max().unwrap();
         assert!(center[1] > corner[1] + 10, "jelly interior must tint visibly: center={center:?} corner={corner:?}");
         assert!(rim > center[1] + 20, "jelly meniscus rim must glow brighter than center: rim={rim} center={center:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dxgi_surface_can_suspend_and_resume_on_layered_child_hwnd() {
+        use std::ffi::c_void;
+        use std::num::NonZeroIsize;
+        use winit::raw_window_handle::{
+            RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
+        };
+        use windows::Win32::Foundation::{COLORREF, HWND};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA,
+            SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, WS_CHILD, WS_CLIPSIBLINGS,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::w;
+
+        let hinst = unsafe { GetModuleHandleW(None) }.expect("module handle");
+        let parent = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("chat-brain-parent"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                256,
+                256,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create parent");
+        let child = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("chat-brain-child"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                256,
+                256,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create child");
+        // Mirror `wallpaper::windows::Wallpaper::attach` (reparent + WS_EX_LAYERED).
+        unsafe {
+            SetWindowLongPtrW(child, GWL_STYLE, (WS_CHILD | WS_CLIPSIBLINGS).0 as i32 as isize);
+            SetWindowLongPtrW(
+                child,
+                GWL_EXSTYLE,
+                (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 as i32 as isize,
+            );
+            let _ = SetParent(child, Some(parent));
+            let _ = SetLayeredWindowAttributes(child, COLORREF(0), 255, LWA_ALPHA);
+        }
+
+        struct Guard(HWND, HWND);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                    let _ = DestroyWindow(self.1);
+                }
+            }
+        }
+        let _guard = Guard(child, parent);
+
+        let mut win_handle = Win32WindowHandle::new(NonZeroIsize::new(child.0 as isize).unwrap());
+        win_handle.hinstance = NonZeroIsize::new(hinst.0 as *const c_void as isize);
+        let raw_window = RawWindowHandle::Win32(win_handle);
+        let raw_display = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
+
+        let instance = wgpu::Instance::default();
+        let make_surface = || unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(raw_display),
+                    raw_window_handle: raw_window,
+                })
+                .expect("create surface on layered child hwnd")
+        };
+
+        let surface = make_surface();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .ok() else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let mut config = surface.get_default_config(&adapter, 256, 256).unwrap();
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(&device, &config);
+
+        // Present initial frame, then drop surface + depth (suspend).
+        if let wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) =
+            surface.get_current_texture()
+        {
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            });
+            queue.submit([enc.finish()]);
+            frame.present();
+        }
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        drop(surface);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+
+        // Resume: recreate swapchain on the exact same layered child HWND and present again.
+        let resumed = make_surface();
+        resumed.configure(&device, &config);
+        match resumed.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                frame.present();
+            }
+            other => panic!("unexpected surface state after resume: {other:?}"),
+        }
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

@@ -7,7 +7,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, GetLastError, HWND, LPARAM, POINT, RECT, SetLastError, WPARAM};
-use ::windows::Win32::Graphics::Gdi::ClientToScreen;
+use ::windows::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use ::windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_B,
@@ -38,6 +40,8 @@ pub(crate) struct Wallpaper {
     pub(crate) passive: bool,
     /// Attached above the hidden icon layer, taking mouse input.
     pub(crate) live: bool,
+    /// Hidden and GPU-suspended while a fullscreen game or app covers the screen.
+    pub(crate) suspended: bool,
     pub(crate) check_at: Instant,
     chrome: Option<Chrome>,
     host: Option<Host>,
@@ -81,6 +85,7 @@ impl Wallpaper {
             hotkey_registered,
             passive: true,
             live: false,
+            suspended: false,
             check_at: Instant::now(),
             chrome: None,
             host: None,
@@ -100,6 +105,7 @@ impl Wallpaper {
     pub(crate) fn window_destroyed(&mut self) {
         self.host = None;
         self.live = false;
+        self.suspended = false;
         self.check_at = Instant::now();
     }
 
@@ -109,6 +115,7 @@ impl Wallpaper {
         let _ = unsafe { ShowWindow(window, SW_HIDE) };
         self.passive = true;
         self.live = false;
+        self.suspended = false;
         self.check_at = Instant::now();
         Ok(())
     }
@@ -134,7 +141,38 @@ impl Wallpaper {
         self.host = None;
         self.passive = false;
         self.live = false;
+        self.suspended = false;
         Ok(())
+    }
+
+    /// Detaches and hides the wallpaper window prior to tearing down the View & DX12 device
+    /// while a fullscreen game or app is active (zero Explorer input-queue attachment, zero GPU).
+    pub(crate) fn suspend(&mut self, window: Option<&Window>) {
+        self.check_at = Instant::now() + CHECK_INTERVAL;
+        if let Some(window) = window
+            && let Ok(window) = hwnd(window)
+        {
+            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+            let _ = reparent(window, None);
+        }
+        self.host = None;
+        self.chrome = None;
+        self.live = false;
+        self.suspended = true;
+    }
+
+    /// Leaves passive/suspended wallpaper state when opening a fresh standalone Explorer window.
+    pub(crate) fn reset_to_window(&mut self) {
+        self.host = None;
+        self.chrome = None;
+        self.passive = false;
+        self.live = false;
+        self.suspended = false;
+    }
+
+    /// Advances the polling deadline without enumerating monitors or touching Explorer.
+    pub(crate) fn defer_check(&mut self) {
+        self.check_at = Instant::now() + CHECK_INTERVAL;
     }
 
     /// Places the window over `bounds` (`[x, y, width, height]` in virtual-desktop pixels),
@@ -142,6 +180,7 @@ impl Wallpaper {
     /// icons hidden, the window goes above the icon layer and takes mouse input;
     /// otherwise it stays behind the icons, input-disabled. [`Self::live`] reports which.
     pub(crate) fn sync(&mut self, window: &Window, bounds: [i32; 4], allow_live: bool) {
+        self.suspended = false;
         self.check_at = Instant::now() + CHECK_INTERVAL;
         match self.attach(window, bounds, allow_live) {
             Ok(changed) => {
@@ -258,12 +297,83 @@ impl Wallpaper {
     }
 }
 
-/// True when a fullscreen game, presentation, or D3D fullscreen app covers the desktop.
+/// True when an exclusive D3D fullscreen game, borderless/windowed-fullscreen game,
+/// or fullscreen presentation app is actively in the foreground.
 pub(crate) fn is_fullscreen_busy() -> bool {
-    matches!(
-        unsafe { SHQueryUserNotificationState() },
-        Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() {
+        // Never suspend because of our own process or Explorer's desktop / taskbar.
+        if process_id(fg) == std::process::id() || is_shell_desktop_window(fg) {
+            return false;
+        }
+    }
+    // 1. Windows shell notification state catches exclusive D3D fullscreen and presentation mode.
+    let quns = unsafe { SHQueryUserNotificationState() }.ok();
+    if matches!(quns, Some(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)) {
+        return true;
+    }
+    if matches!(quns, Some(QUNS_BUSY)) && !fg.is_invalid() {
+        return true;
+    }
+    // 2. Fallback for borderless / windowed-fullscreen games (including on secondary monitors)
+    // that cover an entire monitor.
+    if fg.is_invalid() || !unsafe { IsWindowVisible(fg) }.as_bool() || unsafe { IsIconic(fg) }.as_bool() {
+        return false;
+    }
+    let mut win_rect = RECT::default();
+    if unsafe { GetWindowRect(fg, &mut win_rect) }.is_err() {
+        return false;
+    }
+    let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_invalid() {
+        return false;
+    }
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return false;
+    }
+    let style = get_long(fg, GWL_STYLE);
+    let ex_style = get_long(fg, GWL_EXSTYLE);
+    let taskbar_visible = info.rcWork != info.rcMonitor;
+    if !is_fullscreen_style(style, ex_style, taskbar_visible) {
+        return false;
+    }
+    rect_covers_monitor(
+        [win_rect.left, win_rect.top, win_rect.right, win_rect.bottom],
+        [info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom],
     )
+}
+
+fn is_shell_desktop_window(window: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(window, &mut buf) } as usize;
+    if len == 0 {
+        return false;
+    }
+    let class = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+    matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+fn is_fullscreen_style(style: u32, ex_style: u32, taskbar_visible: bool) -> bool {
+    let is_child = (style & WS_CHILD.0) != 0;
+    let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+    if is_child || is_tool {
+        return false;
+    }
+    // When a taskbar is visible on this monitor, maximized desktop apps stop at `rcWork`
+    // and never cover `rcMonitor`, so any window covering `rcMonitor` is truly fullscreen
+    // even if a game engine leaves `WS_CAPTION` set. When the taskbar is auto-hidden or
+    // absent (`rcWork == rcMonitor`), require a captionless style to avoid maximized apps.
+    if taskbar_visible {
+        return true;
+    }
+    (style & WS_CAPTION.0) != WS_CAPTION.0
+}
+
+fn rect_covers_monitor(win: [i32; 4], mon: [i32; 4]) -> bool {
+    let mon_w = mon[2] - mon[0];
+    let mon_h = mon[3] - mon[1];
+    mon_w > 0 && mon_h > 0 && win[0] <= mon[0] && win[1] <= mon[1] && win[2] >= mon[2] && win[3] >= mon[3]
 }
 
 /// True when the system is currently running on battery power (`ACLineStatus == 0`).
@@ -427,4 +537,38 @@ fn set_long(window: HWND, index: WINDOW_LONG_PTR_INDEX, value: u32) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borderless_fullscreen_style_distinguishes_games_from_maximized_apps() {
+        // Typical borderless/windowed-fullscreen game (WS_POPUP | WS_VISIBLE).
+        assert!(is_fullscreen_style((WS_POPUP | WS_VISIBLE).0, 0, false));
+        // Borderless window with WS_BORDER only (no WS_DLGFRAME -> not full WS_CAPTION).
+        assert!(is_fullscreen_style((WS_POPUP | WS_BORDER | WS_VISIBLE).0, 0, false));
+        // With no visible taskbar (`rcWork == rcMonitor`), standard maximized apps are excluded.
+        assert!(!is_fullscreen_style((WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_VISIBLE).0, 0, false));
+        // With a visible taskbar, a game covering the full monitor over the taskbar still counts
+        // even if its engine keeps `WS_CAPTION` set.
+        assert!(is_fullscreen_style((WS_OVERLAPPEDWINDOW | WS_VISIBLE).0, 0, true));
+        // Tool overlays and child windows must never trigger fullscreen suspend.
+        assert!(!is_fullscreen_style(WS_POPUP.0, WS_EX_TOOLWINDOW.0, true));
+        assert!(!is_fullscreen_style(WS_CHILD.0, 0, true));
+    }
+
+    #[test]
+    fn rect_covers_monitor_handles_primary_and_secondary_displays() {
+        let primary = [0, 0, 1920, 1080];
+        assert!(rect_covers_monitor([0, 0, 1920, 1080], primary));
+        assert!(rect_covers_monitor([-1, -1, 1921, 1081], primary));
+        // Maximized window stopping above a 40px taskbar does not cover the full monitor.
+        assert!(!rect_covers_monitor([-8, -8, 1928, 1048], primary));
+
+        let secondary = [1920, 0, 4480, 1440];
+        assert!(rect_covers_monitor([1920, 0, 4480, 1440], secondary));
+        assert!(!rect_covers_monitor([1920, 0, 4480, 1400], secondary));
+    }
 }

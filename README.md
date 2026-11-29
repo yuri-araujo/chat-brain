@@ -49,7 +49,7 @@
 - **Full-Text Search & Conversation Inspector (`/` or `Ctrl+F`):** Powered by SQLite FTS5. Click any node to read its transcript, copy messages or code blocks, traverse nearest neighbors, or jump straight to `chatgpt.com/c/<id>`.
 - **Timeline & Insights:** Filter by `All / 30d / 90d / 1y`, watch a chronological **Replay** of your knowledge graph growing over time, highlight conversations from today (`D`), and view customizable stats in the Insights card.
 - **Deep Customization:** 27 curated dark & light themes, 9 accents, 7 color palettes, 5 color modes (*3D Spectrum*, *Semantic Topics*, *Conversation Age*, *Activity & Hubs*, *Time of Day*), 8 GPU node shapes, 4 backdrops, and 15 bundled/system fonts.
-- **Live Windows Wallpaper & Zero-Idle Mode (`P`):** Attaches behind desktop icons (`WorkerW`), supports multi-monitor setups (*Primary*, *Each*, *Span*, or specific monitor), pauses automatically for fullscreen apps/games and on battery power, and includes one-key **Still / Performance Mode (`P`)** for zero idle GPU usage.
+- **Live Windows Wallpaper & Zero-Idle Mode (`P`):** Attaches behind desktop icons (`WorkerW`), supports multi-monitor setups (*Primary*, *Each*, *Span*, or specific monitor), **suspends completely during fullscreen & borderless-fullscreen games** (destroys the wallpaper window and releases the entire DX12 GPU device, parks telemetry, and defers background sync), pauses animations on battery, and includes one-key **Still / Performance Mode (`P`)**.
 - **Live Browser Auto-Sync (Optional):** Companion WebExtension in [`extension/`](extension/) passively captures new/edited chats from `chatgpt.com` into your local map over `127.0.0.1:47832`.
 
 ---
@@ -140,6 +140,7 @@ Launch Chat Brain directly behind your desktop icons:
 
 - **Toggle interactive mode:** Press **`Ctrl+Alt+B`** (falls back to `Ctrl+Alt+Shift+B` if taken) or left-click the **Chat Brain system tray icon** to open search, panels, and settings.
 - **Close vs. Quit:** Closing the Explorer window (`×`) returns cleanly to your desktop wallpaper without exiting. To exit completely, right-click the tray icon and choose **Quit Chat Brain**.
+- **Game-safe fullscreen suspend:** Enabled by default (**Settings → Wallpaper → Suspend during fullscreen games**). Detects both exclusive Direct3D and borderless/windowed-fullscreen games or apps, detaches and destroys the wallpaper window, releases the entire DirectX 12 GPU device/context and VRAM, parks telemetry, and defers browser-sync ONNX embedding until you exit or Alt-Tab back to desktop.
 - **Auto-start with Windows:** Right-click the tray icon → **Start Wallpaper with Windows** (or toggle it under **Settings → Wallpaper**). This registers `chat-brain.exe wallpaper` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` — release builds use the Windows GUI subsystem so boot launches have zero console flash.
 - **Switch from window mode:** If you opened a standalone window, right-click the tray icon → **Run as Desktop Wallpaper**.
 

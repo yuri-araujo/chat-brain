@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
@@ -28,6 +28,7 @@ use windows::core::{PCWSTR, w};
 use super::startup;
 
 const WM_TRAY: u32 = WM_USER + 1;
+const WM_TRAY_UPDATE_TIP: u32 = WM_USER + 2;
 const TRAY_UID: u32 = 0x4342_0001;
 
 const CMD_TOGGLE_EXPLORER: u32 = 1001;
@@ -52,6 +53,7 @@ pub enum TrayAction {
 
 pub struct TrayIcon {
     hwnd: Arc<AtomicIsize>,
+    suspended: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -59,6 +61,7 @@ struct TrayState {
     tx: mpsc::Sender<TrayAction>,
     wake: Arc<dyn Fn() + Send + Sync>,
     wallpaper_mode: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
     taskbar_created_msg: u32,
     icon: HICON,
 }
@@ -74,12 +77,27 @@ impl TrayIcon {
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
         let hwnd_bg = hwnd_slot.clone();
         let wp_flag = Arc::new(AtomicBool::new(wallpaper_mode));
+        let suspended = Arc::new(AtomicBool::new(false));
+        let suspended_bg = suspended.clone();
 
         let thread = std::thread::Builder::new()
             .name("chat-brain-tray".into())
-            .spawn(move || run_tray_loop(hwnd_bg, tx, wake, wp_flag))?;
+            .spawn(move || run_tray_loop(hwnd_bg, tx, wake, wp_flag, suspended_bg))?;
 
-        Ok(Self { hwnd: hwnd_slot, thread: Some(thread) })
+        Ok(Self { hwnd: hwnd_slot, suspended, thread: Some(thread) })
+    }
+
+    /// Updates the system tray tooltip so the user can see when fullscreen game suspend is active.
+    pub fn set_suspended(&self, suspended: bool) {
+        if self.suspended.swap(suspended, Ordering::AcqRel) != suspended {
+            let raw = self.hwnd.load(Ordering::Acquire);
+            if raw != 0 {
+                let hwnd = HWND(raw as *mut c_void);
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_TRAY_UPDATE_TIP, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
     }
 }
 
@@ -103,6 +121,7 @@ fn run_tray_loop(
     tx: mpsc::Sender<TrayAction>,
     wake: Arc<dyn Fn() + Send + Sync>,
     wallpaper_mode: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
 ) {
     unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -135,12 +154,13 @@ fn run_tray_loop(
         let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         let icon = create_constellation_icon().unwrap_or_default();
 
-        let state = Box::new(TrayState { tx, wake, wallpaper_mode, taskbar_created_msg, icon });
+        let state = Box::new(TrayState { tx, wake, wallpaper_mode, suspended, taskbar_created_msg, icon });
+        let is_suspended = state.suspended.load(Ordering::Acquire);
         let state_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
         hwnd_slot.store(hwnd.0 as isize, Ordering::Release);
 
-        add_notify_icon(hwnd, icon);
+        add_notify_icon(hwnd, icon, is_suspended);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -158,7 +178,11 @@ fn run_tray_loop(
     }
 }
 
-unsafe fn add_notify_icon(hwnd: HWND, icon: HICON) {
+fn tray_tooltip(suspended: bool) -> &'static str {
+    if suspended { "Chat Brain — Suspended (fullscreen)" } else { "Chat Brain — 3D Memory Map" }
+}
+
+unsafe fn add_notify_icon(hwnd: HWND, icon: HICON, suspended: bool) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -168,11 +192,24 @@ unsafe fn add_notify_icon(hwnd: HWND, icon: HICON) {
         hIcon: icon,
         ..Default::default()
     };
-    let tip = "Chat Brain — 3D Memory Map";
-    for (dst, ch) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+    for (dst, ch) in nid.szTip.iter_mut().zip(tray_tooltip(suspended).encode_utf16()) {
         *dst = ch;
     }
     let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+}
+
+unsafe fn update_notify_tip(hwnd: HWND, suspended: bool) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    for (dst, ch) in nid.szTip.iter_mut().zip(tray_tooltip(suspended).encode_utf16()) {
+        *dst = ch;
+    }
+    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
 }
 
 unsafe fn remove_notify_icon(hwnd: HWND) {
@@ -190,7 +227,11 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     if !ptr.is_null() {
         let state = unsafe { &*ptr };
         if msg == state.taskbar_created_msg && state.taskbar_created_msg != 0 {
-            unsafe { add_notify_icon(hwnd, state.icon) };
+            unsafe { add_notify_icon(hwnd, state.icon, state.suspended.load(Ordering::Acquire)) };
+            return LRESULT(0);
+        }
+        if msg == WM_TRAY_UPDATE_TIP {
+            unsafe { update_notify_tip(hwnd, state.suspended.load(Ordering::Acquire)) };
             return LRESULT(0);
         }
         if msg == WM_TRAY {

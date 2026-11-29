@@ -651,12 +651,14 @@ impl Pane {
 }
 
 struct View {
-    window: Arc<Window>,
-    gpu: Gpu,
+    /// Drop GPU renderers before `gpu`, and `gpu` before `window`, so full teardown on
+    /// fullscreen suspend releases every DX12/DXGI resource cleanly before `DestroyWindow`.
+    egui_renderer: egui_wgpu::Renderer,
     graph_renderer: GraphRenderer,
+    gpu: Gpu,
+    window: Arc<Window>,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
-    egui_renderer: egui_wgpu::Renderer,
     mode: Mode,
     panes: Vec<Pane>,
     /// Pane last interacted with; the panels attach to it.
@@ -691,6 +693,7 @@ struct View {
     focus_anim: FocusAnim,
     /// Frozen shader clock used while Performance Mode is active so the frame is 100% still.
     frozen_time: f32,
+    /// True while animations are paused on battery power.
     power_paused: bool,
     last_power_check: Instant,
     /// Local calendar day index tracked so `highlight_today` refreshes cleanly across midnight.
@@ -941,7 +944,19 @@ impl App {
         event_loop.exit();
     }
 
+    fn is_fullscreen_suspended(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.wallpaper.as_ref().is_some_and(|wallpaper| wallpaper.suspended)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     fn poll_import(&mut self) {
+        let suspended = self.is_fullscreen_suspended();
         if let Some(rx) = self.shared.proto_rx.as_ref() {
             match rx.try_recv() {
                 Ok(vecs) => {
@@ -950,7 +965,9 @@ impl App {
                     self.shared.graph.sync_merge_view(&self.shared.settings);
                     if let Some(view) = self.view.as_mut() {
                         view.jelly_dirty = true;
-                        view.window.request_redraw();
+                        if !suspended {
+                            view.window.request_redraw();
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -975,7 +992,9 @@ impl App {
         if received_any {
             self.shared.last_sync_received = Some(Instant::now());
             self.shared.sync_state.set_pending_count(self.shared.pending_sync.len());
-            if let Some(view) = &self.view {
+            if !suspended
+                && let Some(view) = &self.view
+            {
                 view.window.request_redraw();
             }
         }
@@ -984,7 +1003,9 @@ impl App {
             match job.done.try_recv() {
                 Ok(res) => Some((res, job.refit_camera)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if let Some(view) = &self.view {
+                    if !suspended
+                        && let Some(view) = &self.view
+                    {
                         view.window.request_redraw();
                     }
                     None
@@ -1025,26 +1046,33 @@ impl App {
                                 }
                             }
                         }
-                        view.window.request_redraw();
+                        if !suspended {
+                            view.window.request_redraw();
+                        }
                     }
                 }
                 Ok(None) => {
-                    if let Some(view) = &self.view {
+                    if !suspended
+                        && let Some(view) = &self.view
+                    {
                         view.window.request_redraw();
                     }
                 }
                 Err(err) => {
                     eprintln!("background graph update failed: {err:#}");
                     self.shared.import_error = Some((format!("Error: {err}"), Instant::now()));
-                    if let Some(view) = &self.view {
+                    if !suspended
+                        && let Some(view) = &self.view
+                    {
                         view.window.request_redraw();
                     }
                 }
             }
         }
 
-        // Launch a coalesced browser sync batch once idle and debounced.
-        if self.shared.import_job.is_none() && !self.shared.pending_sync.is_empty() {
+        // Launch a coalesced browser sync batch once idle and debounced; defer ONNX embedding
+        // while a fullscreen game is active so background sync never causes frame spikes.
+        if !suspended && self.shared.import_job.is_none() && !self.shared.pending_sync.is_empty() {
             let ready = self.shared.pending_sync.len() >= SYNC_MAX_COALESCE
                 || self.shared.last_sync_received.is_none_or(|at| at.elapsed() >= SYNC_DEBOUNCE);
             if ready {
@@ -1060,44 +1088,93 @@ impl App {
     }
 
     #[cfg(windows)]
+    fn suspend_wallpaper_view(&mut self) {
+        let Some(wallpaper) = self.wallpaper.as_mut() else { return };
+        if let Some(view) = self.view.take() {
+            if view.mode != Mode::Wallpaper
+                && !self.shared.settings.spin
+                && let Some(pane) = view.panes.get(view.active)
+            {
+                self.shared.settings.yaw = pane.camera.yaw;
+                self.shared.settings.pitch = pane.camera.pitch;
+            }
+            self.shared.telemetry.set_active(false);
+            wallpaper.suspend(Some(&view.window));
+            view.gpu.wait_idle();
+            // Dropping `view` destroys the HWND (detaching from Progman / Explorer's input queue)
+            // and releases the entire DX12 device, queue, swapchain, buffers, and textures.
+            drop(view);
+        } else {
+            self.shared.telemetry.set_active(false);
+            wallpaper.suspend(None);
+        }
+        if let Some(tray) = self.tray_icon.as_ref() {
+            tray.set_suspended(true);
+        }
+    }
+
+    #[cfg(windows)]
     fn maintain_wallpaper(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let Some(wallpaper) = self.wallpaper.as_mut() else { return Ok(()) };
-        if self.view.is_none() && wallpaper.passive {
-            self.view = Some(View::new(event_loop, &self.shared, Mode::Wallpaper)?);
-        }
-        if wallpaper.take_toggle()
-            && let Some(view) = self.view.as_mut()
-        {
-            match view.mode {
-                // On the live desktop the shortcut only shows or hides the panel.
-                Mode::Live => view.set_panel(!view.panel_open, &mut self.shared, Some(wallpaper)),
-                Mode::Wallpaper => {
-                    wallpaper.explore(&view.window)?;
-                    view.set_mode(Mode::Window);
-                    view.panes.clear();
-                    view.resize(&self.shared)?;
+        if wallpaper.take_toggle() {
+            if wallpaper.suspended || self.view.is_none() {
+                wallpaper.reset_to_window();
+                if let Some(tray) = self.tray_icon.as_ref() {
+                    tray.set_suspended(false);
                 }
-                Mode::Window => {
-                    self.shared.persist()?;
-                    wallpaper.enter(&view.window)?;
-                    view.set_mode(Mode::Wallpaper);
-                    view.panes.clear();
+                self.view = Some(View::new(event_loop, &self.shared, Mode::Window)?);
+                return Ok(());
+            }
+            if let Some(view) = self.view.as_mut() {
+                match view.mode {
+                    // On the live desktop the shortcut only shows or hides the panel.
+                    Mode::Live => view.set_panel(!view.panel_open, &mut self.shared, Some(wallpaper)),
+                    Mode::Wallpaper => {
+                        wallpaper.explore(&view.window)?;
+                        view.set_mode(Mode::Window);
+                        view.panes.clear();
+                        view.resize(&self.shared)?;
+                    }
+                    Mode::Window => {
+                        self.shared.persist()?;
+                        wallpaper.enter(&view.window)?;
+                        view.set_mode(Mode::Wallpaper);
+                        view.panes.clear();
+                    }
                 }
             }
         }
-        if wallpaper.passive
-            && wallpaper.check_at <= Instant::now()
-            && let Some(view) = self.view.as_mut()
-        {
-            view.monitors = monitors_of(&view.window);
-            if let Some(layout) = wallpaper::layout(&view.monitors, &self.shared.settings.display) {
-                wallpaper.sync(&view.window, layout.bounds, self.shared.settings.desktop_interaction);
-                let mode = if wallpaper.live { Mode::Live } else { Mode::Wallpaper };
-                if view.mode != mode {
-                    view.set_mode(mode);
+        if wallpaper.passive && wallpaper.check_at <= Instant::now() {
+            let should_suspend = self.shared.settings.pause_on_fullscreen && win_wp::is_fullscreen_busy();
+            if should_suspend {
+                if !wallpaper.suspended || self.view.is_some() {
+                    self.suspend_wallpaper_view();
+                } else {
+                    wallpaper.defer_check();
                 }
-                view.resize(&self.shared)?;
-                view.set_regions(&self.shared, layout.regions);
+                return Ok(());
+            }
+            if wallpaper.suspended {
+                wallpaper.suspended = false;
+                if let Some(tray) = self.tray_icon.as_ref() {
+                    tray.set_suspended(false);
+                }
+            }
+            if self.view.is_none() {
+                self.view = Some(View::new(event_loop, &self.shared, Mode::Wallpaper)?);
+            }
+            let Some(wallpaper) = self.wallpaper.as_mut() else { return Ok(()) };
+            if let Some(view) = self.view.as_mut() {
+                view.monitors = monitors_of(&view.window);
+                if let Some(layout) = wallpaper::layout(&view.monitors, &self.shared.settings.display) {
+                    wallpaper.sync(&view.window, layout.bounds, self.shared.settings.desktop_interaction);
+                    let mode = if wallpaper.live { Mode::Live } else { Mode::Wallpaper };
+                    if view.mode != mode {
+                        view.set_mode(mode);
+                    }
+                    view.resize(&self.shared)?;
+                    view.set_regions(&self.shared, layout.regions);
+                }
             }
         }
         Ok(())
@@ -1531,8 +1608,11 @@ impl ApplicationHandler for App {
             self.fail(event_loop, error);
             return;
         }
+        let suspended = self.is_fullscreen_suspended();
         let mut deadline = None;
-        if let Some(view) = self.view.as_mut() {
+        if !suspended
+            && let Some(view) = self.view.as_mut()
+        {
             #[cfg(debug_assertions)]
             {
                 if view.graph_renderer.check_hot_reload(&view.gpu.device) {
@@ -1568,20 +1648,22 @@ impl ApplicationHandler for App {
         if self.shared.import_job.is_some() {
             let poll = Instant::now() + Duration::from_millis(120);
             deadline = Some(deadline.map_or(poll, |at| at.min(poll)));
-        } else if !self.shared.pending_sync.is_empty()
+        } else if !suspended
+            && !self.shared.pending_sync.is_empty()
             && let Some(at) = self.shared.last_sync_received
         {
             let ready_at = at + SYNC_DEBOUNCE;
             deadline = Some(deadline.map_or(ready_at, |d| d.min(ready_at)));
-        } else if self
-            .shared
-            .sync_state
-            .snapshot(
-                self.shared.sync_server.is_some(),
-                self.shared.settings.browser_sync_port,
-                self.shared.sync_bind_error.clone(),
-            )
-            .refreshing
+        } else if !suspended
+            && self
+                .shared
+                .sync_state
+                .snapshot(
+                    self.shared.sync_server.is_some(),
+                    self.shared.settings.browser_sync_port,
+                    self.shared.sync_bind_error.clone(),
+                )
+                .refreshing
         {
             let poll = Instant::now() + Duration::from_millis(250);
             deadline = Some(deadline.map_or(poll, |at| at.min(poll)));
@@ -2047,8 +2129,9 @@ impl View {
         self.last_power_check = now;
         #[cfg(windows)]
         {
-            self.power_paused = (settings.pause_on_fullscreen && win_wp::is_fullscreen_busy())
-                || (settings.pause_on_battery && win_wp::is_on_battery());
+            // Fullscreen games/apps trigger full window + swapchain suspend in `maintain_wallpaper`;
+            // battery power keeps the static wallpaper visible while pausing ambient animations.
+            self.power_paused = settings.pause_on_battery && win_wp::is_on_battery();
         }
         #[cfg(not(windows))]
         {
@@ -2084,7 +2167,11 @@ impl View {
         let perf_mode = shared.settings.performance_mode;
         let interactive = self.mode != Mode::Wallpaper;
         shared.telemetry.set_active(
-            interactive && !perf_mode && shared.settings.show_telemetry && shared.explorer.selected.is_none(),
+            interactive
+                && !perf_mode
+                && !self.power_paused
+                && shared.settings.show_telemetry
+                && shared.explorer.selected.is_none(),
         );
         let held = self.press.as_ref().filter(|p| p.dragging).map(|p| p.pane);
 

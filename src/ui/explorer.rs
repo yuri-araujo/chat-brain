@@ -3839,7 +3839,10 @@ impl Explorer {
                     {
                         settings.wallpaper_fps = fps_f.round().clamp(15.0, 60.0) as u32;
                     }
-                    studio_toggle(ui, "Pause during fullscreen apps", &mut settings.pause_on_fullscreen, palette);
+                    studio_toggle(ui, "Suspend during fullscreen games", &mut settings.pause_on_fullscreen, palette)
+                        .on_hover_text(
+                            "Completely destroys the wallpaper window and DX12 GPU device while fullscreen games or apps are active (zero DWM, Explorer, or GPU context overhead)",
+                        );
                     studio_toggle(ui, "Pause animation on battery", &mut settings.pause_on_battery, palette);
                     studio_toggle(ui, "Interactive desktop (icons hidden)", &mut settings.desktop_interaction, palette);
                     #[cfg(windows)]

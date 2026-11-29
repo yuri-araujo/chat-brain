@@ -107,7 +107,7 @@ pub struct Settings {
     pub spin_speed: f32,
     /// Target frame rate for animated wallpaper (`15..=60`).
     pub wallpaper_fps: u32,
-    /// Pause wallpaper animations when a fullscreen app or game is active.
+    /// Hide the wallpaper window, release its GPU swapchain, and defer background sync while a fullscreen game or app is active.
     pub pause_on_fullscreen: bool,
     /// Pause wallpaper animations while running on battery power.
     pub pause_on_battery: bool,
