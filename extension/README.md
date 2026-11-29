@@ -2,6 +2,11 @@
 
 Works in **Firefox Nightly** (Firefox 128+) and **Brave / Chromium** from the same folder with zero build step.
 
+> [!WARNING]
+> **Unofficial & Terms of Use notice:** This extension is optional and **not affiliated with or endorsed by OpenAI**. Although it only sends your own conversations locally to `127.0.0.1`, hooking and programmatically fetching conversation history from `chatgpt.com`'s undocumented web endpoints **may violate OpenAI's Terms of Use** and could break on site changes or trigger rate limits / account enforcement. **Use at your own risk.**
+>
+> If you prefer the officially supported method, skip this extension and use ChatGPT's built-in **Settings → Data controls → Export data**, then drag and drop `conversations.json` directly onto Chat Brain.
+
 ## 1. Copy your local sync token
 1. Run `chat-brain` and open **Settings → Browser Sync**.
 2. Make sure **Local sync server** is turned on (`127.0.0.1:47832`).

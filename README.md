@@ -147,6 +147,11 @@ Launch Chat Brain directly behind your desktop icons:
 
 ## Companion Browser Extension (Live Auto-Sync)
 
+> [!WARNING]
+> **Unofficial & Terms of Use notice:** This companion extension is completely optional and is **not affiliated with or endorsed by OpenAI**. It intercepts and fetches your own conversation data from the `chatgpt.com` web interface using undocumented internal endpoints, which **may violate OpenAI's Terms of Use** (specifically restrictions against automated or programmatic extraction of data from the web interface) and could break when ChatGPT changes or trigger rate limits / account restrictions. **Use at your own risk.**
+>
+> For the officially supported, ToS-compliant workflow, skip the extension and use ChatGPT's built-in **Settings → Data controls → Export data**, then drag and drop `conversations.json` into Chat Brain.
+
 Instead of manually re-exporting from ChatGPT, you can install the zero-build companion extension in [`extension/`](extension/) (supports **Firefox Nightly / 128+** and **Brave / Chrome / Edge**):
 
 1. Open Chat Brain → **Settings → Browser Sync**, verify the local sync server (`127.0.0.1:47832`) is enabled, and click **Copy token**.
